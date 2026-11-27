@@ -1,0 +1,13 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Boiler (eBUS)",
+        "description": "Where ebusd's command port is. With the ebusd add-on this is the add-on's hostname and port 8888; ebusd needs --enabledefine.",
+        "data": {"host": "Host", "port": "Port"}
+      }
+    },
+    "error": {"cannot_connect": "ebusd did not answer on that host and port."},
+    "abort": {"already_configured": "The boiler is already set up."}
+  }
+}

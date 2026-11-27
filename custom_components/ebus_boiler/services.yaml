@@ -1,0 +1,20 @@
+request_heat:
+  fields:
+    source: {required: true, example: room_thermostat.bedroom, selector: {text: {}}}
+    kind: {required: true, example: radiator, selector: {select: {options: [fixed, radiator, floor]}}}
+    flow: {example: 42, selector: {number: {min: 20, max: 75, unit_of_measurement: "°C"}}}
+    rate: {example: 0.15, selector: {number: {min: -5, max: 5, step: 0.01}}}
+    label: {example: Bedroom, selector: {text: {}}}
+    reason: {example: 0.6 °C below target, selector: {text: {}}}
+    ttl: {example: 600, selector: {number: {min: 60, max: 3600, unit_of_measurement: s}}}
+cancel_heat:
+  fields:
+    source: {required: true, example: room_thermostat.bedroom, selector: {text: {}}}
+link:
+  fields:
+    domain: {required: true, example: room_thermostat, selector: {text: {}}}
+    entry_id: {required: true, selector: {text: {}}}
+    version: {required: true, example: 0.17.0, selector: {text: {}}}
+unlink:
+  fields:
+    domain: {required: true, example: room_thermostat, selector: {text: {}}}

@@ -1,0 +1,143 @@
+"""The services the other heating modules call (heating-modules contract)."""
+
+from __future__ import annotations
+
+import logging
+import time
+from collections.abc import Callable
+
+import voluptuous as vol
+from awesomeversion import AwesomeVersion
+from homeassistant.config_entries import SIGNAL_CONFIG_ENTRY_CHANGED, ConfigEntry, ConfigEntryChange
+from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse, callback
+from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.dispatcher import async_dispatcher_connect, async_dispatcher_send
+from homeassistant.loader import async_get_integration
+
+from .const import DOMAIN, MIN_VERSIONS, REQUEST_KINDS, REQUEST_TTL, SIGNAL_UPDATE
+from .requests import NotLinked
+
+_LOGGER = logging.getLogger(__name__)
+_WARNED = f"{DOMAIN}_warned_unlinked"
+
+REQUEST_SCHEMA = vol.Schema({
+    vol.Required("source"): cv.string,
+    vol.Required("kind"): vol.In(REQUEST_KINDS),
+    vol.Optional("flow"): vol.Coerce(float),
+    vol.Optional("rate"): vol.Coerce(float),
+    vol.Optional("label", default=""): cv.string,
+    vol.Optional("reason", default=""): cv.string,
+    vol.Optional("ttl", default=REQUEST_TTL): vol.All(vol.Coerce(float), vol.Range(min=60, max=3600)),
+})
+CANCEL_SCHEMA = vol.Schema({vol.Required("source"): cv.string})
+LINK_SCHEMA = vol.Schema({
+    vol.Required("domain"): cv.string,
+    vol.Required("entry_id"): cv.string,
+    vol.Required("version"): cv.string,
+})
+UNLINK_SCHEMA = vol.Schema({vol.Required("domain"): cv.string})
+
+
+def _runtime(hass: HomeAssistant):
+    from . import runtime_of
+
+    runtime = runtime_of(hass)
+    if runtime is None:
+        raise ServiceValidationError("The boiler is not set up")
+    return runtime
+
+
+async def _request_heat(hass: HomeAssistant, call: ServiceCall) -> None:
+    runtime = _runtime(hass)
+    data = call.data
+    now = time.time()
+    try:
+        runtime.requests.upsert(
+            data["source"], data["kind"], data.get("flow"), data.get("rate"), data["label"] or data["source"],
+            data["reason"], data["ttl"], now, set(runtime.store.links),
+        )
+    except NotLinked as err:
+        warned = hass.data.setdefault(_WARNED, set())
+        if err.domain not in warned:
+            warned.add(err.domain)
+            _LOGGER.warning("%s is not linked to the boiler; its heat requests are ignored until it is", err.domain)
+        raise ServiceValidationError(str(err)) from err
+    except ValueError as err:
+        raise ServiceValidationError(str(err)) from err
+    await runtime.coordinator.async_request_changed(now)
+    async_dispatcher_send(hass, SIGNAL_UPDATE)
+
+
+async def _cancel_heat(hass: HomeAssistant, call: ServiceCall) -> None:
+    runtime = _runtime(hass)
+    if runtime.requests.cancel(call.data["source"]):
+        await runtime.coordinator.async_request_changed(time.time(), request_ended=True)
+        async_dispatcher_send(hass, SIGNAL_UPDATE)
+
+
+async def own_version(hass: HomeAssistant) -> str:
+    return str((await async_get_integration(hass, DOMAIN)).version)
+
+
+async def _link(hass: HomeAssistant, call: ServiceCall) -> dict:
+    from .store import Link
+
+    runtime = _runtime(hass)
+    domain, version = call.data["domain"], call.data["version"]
+    minimum = MIN_VERSIONS.get(domain)
+    if minimum is None:
+        raise ServiceValidationError(f"The boiler does not know how to link to {domain}")
+    if AwesomeVersion(version) < AwesomeVersion(minimum):
+        raise ServiceValidationError(f"Update {domain} to {minimum} or later to link it to the boiler")
+    runtime.store.links[domain] = Link(call.data["entry_id"], version)
+    hass.data.get(_WARNED, set()).discard(domain)
+    await runtime.store.async_save()
+    async_dispatcher_send(hass, SIGNAL_UPDATE)
+    return {"entry_id": runtime.entry.entry_id, "version": await own_version(hass)}
+
+
+async def _unlink(hass: HomeAssistant, call: ServiceCall) -> dict:
+    runtime = _runtime(hass)
+    await unlink(runtime, call.data["domain"])
+    return {"unlinked": call.data["domain"]}
+
+
+async def unlink(runtime, domain: str) -> None:
+    runtime.store.links.pop(domain, None)
+    if runtime.requests.drop_domain(domain):
+        await runtime.coordinator.async_request_changed(time.time(), request_ended=True)
+    await runtime.store.async_save()
+    async_dispatcher_send(runtime.coordinator.hass, SIGNAL_UPDATE)
+
+
+@callback
+def async_register_services(hass: HomeAssistant) -> None:
+    if hass.services.has_service(DOMAIN, "request_heat"):
+        return
+
+    def bind(handler):
+        async def run(call: ServiceCall):
+            return await handler(hass, call)
+        return run
+
+    hass.services.async_register(DOMAIN, "request_heat", bind(_request_heat), schema=REQUEST_SCHEMA)
+    hass.services.async_register(DOMAIN, "cancel_heat", bind(_cancel_heat), schema=CANCEL_SCHEMA)
+    hass.services.async_register(DOMAIN, "link", bind(_link), schema=LINK_SCHEMA,
+                                 supports_response=SupportsResponse.ONLY)
+    hass.services.async_register(DOMAIN, "unlink", bind(_unlink), schema=UNLINK_SCHEMA,
+                                 supports_response=SupportsResponse.ONLY)
+
+
+def watch_linked_entries(hass: HomeAssistant, runtime) -> Callable[[], None]:
+    """Drop a link on its own when the linked module's config entry is removed."""
+
+    @callback
+    def changed(change: ConfigEntryChange, entry: ConfigEntry) -> None:
+        if change is not ConfigEntryChange.REMOVED:
+            return
+        for domain, link in list(runtime.store.links.items()):
+            if link.entry_id == entry.entry_id:
+                hass.async_create_task(unlink(runtime, domain))
+
+    return async_dispatcher_connect(hass, SIGNAL_CONFIG_ENTRY_CHANGED, changed)

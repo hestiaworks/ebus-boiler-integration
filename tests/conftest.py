@@ -40,3 +40,20 @@ async def fake_ebusd(socket_enabled):
     await fake.start()
     yield fake
     await fake.stop()
+
+
+@pytest.fixture
+async def boiler(hass, fake_ebusd):
+    """The integration set up against the fake ebusd; unloaded afterwards."""
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+    from custom_components.ebus_boiler.const import DOMAIN
+
+    entry = MockConfigEntry(domain=DOMAIN, title="Boiler", unique_id=DOMAIN,
+                            data={"host": "127.0.0.1", "port": fake_ebusd.port})
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    yield entry
+    await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()

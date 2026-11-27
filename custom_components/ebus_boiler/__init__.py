@@ -2,13 +2,58 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
+
+from .const import DOMAIN
+from .coordinator import BoilerCoordinator
+from .ebusd import EbusdClient
+from .requests import Requests
+from .services import async_register_services, watch_linked_entries
+from .store import BoilerStore
+
+PLATFORMS = [Platform.SWITCH, Platform.NUMBER, Platform.SENSOR, Platform.BINARY_SENSOR]
+
+
+@dataclass
+class Runtime:
+    entry: ConfigEntry
+    store: BoilerStore
+    requests: Requests
+    coordinator: BoilerCoordinator
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    store = BoilerStore(hass)
+    await store.async_load()
+    requests = Requests()
+    requests.steps.update(store.steps)
+    client = EbusdClient(entry.data["host"], entry.data["port"])
+    coordinator = BoilerCoordinator(hass, client, store, requests)
+    runtime = Runtime(entry, store, requests, coordinator)
+    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = runtime
+    async_register_services(hass)
+    entry.async_on_unload(watch_linked_entries(hass, runtime))
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    entry.async_create_task(hass, coordinator.async_start())
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    return True
+    runtime: Runtime = hass.data[DOMAIN][entry.entry_id]
+    await runtime.coordinator.async_stop()
+    runtime.store.steps = dict(runtime.requests.steps)
+    await runtime.store.async_save()
+    ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if ok:
+        hass.data[DOMAIN].pop(entry.entry_id)
+    return ok
+
+
+def runtime_of(hass: HomeAssistant) -> Runtime | None:
+    """The one boiler (single instance), if it is set up."""
+    entries = hass.data.get(DOMAIN, {})
+    return next(iter(entries.values()), None)
