@@ -135,3 +135,12 @@ async def test_minute_tick_reads_fault_and_pressure(hass, fake_ebusd):
     assert c.snapshot.fault == "F.22"
     assert c.snapshot.pressure == pytest.approx(0.42)
     assert [p.key for p in c.problems(0)][:2] == ["fault", "pressure_low"]
+
+
+async def test_a_burn_in_progress_counts_today(hass, fake_ebusd):
+    c = await make(hass, fake_ebusd)
+    for i, code in enumerate(["3", "4", "4"]):
+        fake_ebusd.values["Statenumber"] = code
+        await c.async_fast_tick(now=1000 + i * 10)
+    assert c.today().starts_heating == 1
+    assert c.store.starts == []  # recorded only when the burn ends

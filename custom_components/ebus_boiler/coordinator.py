@@ -345,7 +345,11 @@ class BoilerCoordinator:
         return self.snapshot.fan_starts - self._fan_at_day_start
 
     def today(self) -> Day:
-        return summarise_day(self._day_starts, self._minutes, self._fan_today(), self._day or date.today())
+        starts = list(self._day_starts)
+        ongoing = self._detector.ongoing(self._last_fast or 0)
+        if ongoing is not None:
+            starts.append(ongoing)  # a burn counts from its ignition, not only once it ends
+        return summarise_day(starts, self._minutes, self._fan_today(), self._day or date.today())
 
     def _close_day(self) -> None:
         self.store.put_day(self.today(), today=self._day + timedelta(days=1))

@@ -22,6 +22,7 @@ from homeassistant.util import dt as dt_util
 from . import codes
 from .const import DOMAIN, FLOW_LIMITS, HOT_WATER_RANGE, RESTART_OPTIONS, SIGNAL_UPDATE
 from .control import Adaptive, Settings
+from .explain import who_wants_heat
 from .services import own_version
 from .stats import burn_histogram, kpis
 
@@ -65,6 +66,21 @@ def _rooms(hass, runtime, live) -> list[dict]:
         out.append({"name": request.label, "source": "floor" if request.kind == "floor" else "radiators",
                     "temperature": attrs.get("current_temperature"), "target": attrs.get("temperature"),
                     "action": attrs.get("hvac_action")})
+    return out
+
+
+def _room_states(hass, runtime, live) -> dict[str, dict]:
+    """Room Thermostat's view of each requesting room, keyed by request source."""
+    out = {}
+    for request in live:
+        if not request.source.startswith("room_thermostat."):
+            continue
+        room = request.source.split(".", 1)[1].removesuffix("_floor")
+        state = _entity_state(hass, "room_thermostat", room)
+        if state:
+            a = state.attributes
+            out[request.source] = {"temperature": a.get("current_temperature"), "target": a.get("temperature"),
+                                   "action": a.get("hvac_action")}
     return out
 
 
@@ -115,6 +131,8 @@ def now_payload(hass: HomeAssistant) -> dict[str, Any]:
         "house": _house(s, live, c.last_command),
         "ufh": None,  # Underfloor heating does not exist yet; its plan fills this in.
         "rooms": _rooms(hass, runtime, live),
+        "who": who_wants_heat(live, c.resolved(now), _room_states(hass, runtime, live), runtime.store.settings,
+                              c.last_command, c.enabled, c.linked(), c.outdoor()),
         "chart": list(c.chart),
         "log": [asdict(e) for e in runtime.store.log if e.t >= now - 86400],
     }

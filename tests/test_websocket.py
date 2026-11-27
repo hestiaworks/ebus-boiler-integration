@@ -119,7 +119,7 @@ async def test_link_calls_the_other_module(hass, boiler, hass_ws_client):
     hass.services.async_register("room_thermostat", "link", other_link, supports_response=SupportsResponse.ONLY)
     client = await hass_ws_client(hass)
     await ask(client, 1, "link", domain="room_thermostat")
-    assert calls == [{"domain": "ebus_boiler", "entry_id": boiler.entry_id, "version": "0.1.0"}]
+    assert calls == [{"domain": "ebus_boiler", "entry_id": boiler.entry_id, "version": "0.1.1"}]
     assert rt(hass, boiler).store.links["room_thermostat"] == Link("rt-entry", "0.17.0")
 
 
@@ -151,3 +151,19 @@ async def test_history_base_burns_from_previous_period(hass, boiler, hass_ws_cli
     assert result["base_burns"]["under_5"] == 1.0
     result = await ask(client, 2, "history", range="7d", compare=None)
     assert result["base_burns"] is None
+
+
+async def test_subscribe_explains_who_wants_heat(hass, boiler, hass_ws_client):
+    runtime = rt(hass, boiler)
+    runtime.store.links["room_thermostat"] = Link("rt", "0.17.0")
+    runtime.store.enabled = True
+    from custom_components.ebus_boiler.control import Command
+    runtime.coordinator.last_command = Command(40, 45, False)
+    runtime.requests.upsert("room_thermostat.bedroom", "radiator", None, None, "Bedroom", "", 600, time.time(), {"room_thermostat"})
+    client = await hass_ws_client(hass)
+    await client.send_json({"id": 1, "type": "ebus_boiler/subscribe"})
+    await client.receive_json()
+    who = (await client.receive_json())["event"]["who"]
+    assert who["flow"] == "40 °C"
+    assert who["why"].startswith("Radiator rooms get the base flow")
+    assert who["rows"][0]["name"] == "Bedroom" and who["rows"][0]["note"] is None

@@ -1,0 +1,74 @@
+"""Who wants heat, and why the boiler sends the flow it sends, in plain words.
+
+A radiator room never asks for a temperature: it says it wants heat, and the
+boiler picks the flow. So the flow is said once, with its reason, and a row
+names a temperature only when that requester changed it. Pure.
+"""
+
+from __future__ import annotations
+
+from .control import Command, Resolved, Settings, base_flow
+from .requests import Request
+
+SOURCE = {"radiator": "radiators", "floor": "floor"}
+
+
+def _c(value: float) -> str:
+    return f"{round(value)} °C"
+
+
+def who_wants_heat(
+    live: list[Request],
+    resolved: list[Resolved],
+    rooms: dict[str, dict],
+    settings: Settings,
+    command: Command | None,
+    enabled: bool,
+    linked: bool,
+    outdoor: float | None,
+) -> dict:
+    flows = {r.source: r.flow for r in resolved}
+    base = base_flow(settings.adaptive, outdoor)
+    asking = [f for f in flows.values() if f is not None]
+    winner = max(asking) if asking else None
+
+    rows = []
+    for request in live:
+        flow = flows.get(request.source)
+        if request.kind == "fixed" and flow is not None:
+            note = f"asks {_c(flow)}"
+        elif request.kind == "radiator" and flow is not None and round(flow) > round(base):
+            note = f"+{round(flow - base)} °C · warming slowly"
+        else:
+            note = None
+        room = rooms.get(request.source, {})
+        rows.append({
+            "name": request.label, "source": SOURCE.get(request.kind, request.source.split(".", 1)[0].replace("_", " ")),
+            "temperature": room.get("temperature"), "target": room.get("target"), "action": room.get("action"),
+            "note": note, "highest": note is not None and flow == winner,
+        })
+
+    if not enabled or command is None:
+        return {"flow": None, "why": "Control is off: the boiler runs on its own settings.", "summary": "control off", "rows": rows}
+    if command.disable_hc:
+        return {"flow": "no heating", "why": "Nobody is asking for heat, so space heating is off.", "summary": "nobody asking", "rows": rows}
+    sent = _c(command.flow)
+    if not linked:
+        why = f"Nothing is linked, so the fixed flow from Settings, {sent}, is sent."
+    elif winner is None:
+        why = (f"Only floor rooms are asking; the floor loops bring their heat. The lowest flow, {sent}, is sent."
+               if live else f"Nobody is asking for heat; the lowest flow, {sent}, is sent.")
+    else:
+        top = next(r for r in live if flows.get(r.source) == winner)
+        if top.kind == "fixed":
+            why = f"{top.label} asks {_c(winner)}, the highest request."
+            if any(r.kind == "radiator" for r in live):
+                why += f" Radiator rooms on their own would get the base flow, {_c(base)}."
+        elif round(winner) > round(base):
+            why = f"{top.label} is warming slowly, so adaptive flow raised it to {_c(winner)}."
+        else:
+            why = f"Radiator rooms get the base flow, {_c(base)} (Settings → Adaptive flow)."
+        if round(command.flow) != round(winner):
+            limit = "lowest" if command.flow > winner else "highest"
+            why += f" Limited to {sent}, your {limit} flow."
+    return {"flow": sent, "why": why, "summary": f"{len(live)} asking · sending {sent}" if live else f"sending {sent}", "rows": rows}

@@ -520,7 +520,8 @@ class EbusBoilerPage extends HTMLElement {
         <div class="meter"><div style="width:${n.flame ? Math.round(n.modulation || 0) : 0}%"></div></div><span class="small">${n.flame ? "Burning" : "Off"}</span>
         ${pause ? `<span class="small pause">Anti-cycling pause · ${Math.round(n.anti_cycling_left)} min left${this._info("pause", "d.67 · Anti-cycling time left", "Minutes until the burner may relight for heating. Hot water is not blocked by this pause.")}</span>` : ""}</div>
       <div class="cell"><span class="lbl">Pressure</span><span class="read">${n.pressure == null ? "—" : n.pressure.toFixed(1)}<span class="unit">bar</span></span><span class="small">${n.pressure != null && n.pressure < 0.8 ? "low · top up to 1.0–1.4" : "normal 1.0–2.0 bar"}</span></div>
-      <div class="cell"><span class="lbl">Boiler pump</span><span class="read">${n.pump ? "On" : "Off"}<span class="unit">${n.pump ? " · " + Math.round(n.pump) + " %" : ""}</span></span></div>
+      <div class="cell"><span class="lbl">Boiler pump</span><span class="big">${Math.round(n.pump || 0)}<span class="unit">%</span></span>
+        <div class="meter"><div style="width:${Math.round(n.pump || 0)}%;background:var(--c-return)"></div></div><span class="small">${n.pump ? (n.pump_state === "overrun" ? "Running · overrun" : "Running") : "Off"}</span></div>
       <div class="cell"><span class="lbl">Hot water</span><span class="read">${hw ?? "—"}<span class="unit">°C</span></span><span class="small">set in Settings</span></div>
       <div class="cell"><span class="lbl">Today</span><span class="read">${total}<span class="unit">starts</span></span><span class="small">${t.heating} heating · ${t.hot_water} hot water${t.unclassified ? " · " + t.unclassified + " too short to classify" : ""}</span></div>
       </div></section>`);
@@ -531,12 +532,16 @@ class EbusBoilerPage extends HTMLElement {
     const [, pillCls, title, detail] = CONTROL[c.state];
     const pill = CONTROL[c.state][0];
     const anyLinked = c.linked.length > 0;
+    const w = d.who;
+    const rowsHtml = (w?.rows || []).map((r) => {
+      const pill = r.highest ? ["Highest", "status waiting"] : r.action === "heating" ? ["Heating", "status offline"] : ["Idle", "status offline"];
+      return `<div class="row rrow"><div class="name">${esc(r.name)}<span class="small"> · ${esc(r.source)}</span>${r.note ? `<div class="small" style="color:var(--accent-ink)">${esc(r.note)}</div>` : ""}</div>
+        <div class="t">${r.temperature != null ? f1(r.temperature) + "°" : ""}</div><div class="small">${r.target != null ? "→ " + r.target + "°" : ""}</div>
+        <span class="${pill[1]}">${pill[0]}</span></div>`;
+    }).join("");
     const requests = !anyLinked
       ? this._notLinked("Link Room Thermostat to let rooms ask for heat. Until then the flow temperature from Settings is sent.", "room_thermostat")
-      : d.requests.length
-        ? `<div class="band">${d.requests.map((r) => `<div class="row tall rq${r.winner ? " selected" : ""}"><div class="grow"><div>${esc(r.label)}</div><div class="sub">${esc(r.reason)}</div></div>
-            <div class="read">${r.flow != null ? Math.round(r.flow) + " °C" : "floor"}</div><div class="small">${Math.max(0, Math.round(r.expires_in / 60))} min</div></div>`).join("")}</div>`
-        : `<div class="band"><div class="row"><div class="grow small">Nobody is asking for heat.</div></div></div>`;
+      : `<div class="band"><div class="row tall"><div class="grow"><div>${w?.flow ? "Sending " + esc(w.flow) : "Not sending"}</div><div class="sub">${esc(w?.why || "")}</div></div></div>${rowsHtml}</div>`;
     sections.push(`<div class="split"><section><div class="sl">Control</div><div class="band">
       <div class="row tall"><div class="grow"><div>${esc(title)}</div><div class="sub">${esc(detail)}</div></div><span class="${pillCls}">${pill}</span></div>
       <div class="row"><div class="grow small">Last command</div><div class="val">${ago(c.last_sent_at)}</div></div>
@@ -544,7 +549,7 @@ class EbusBoilerPage extends HTMLElement {
       <div class="row"><div class="grow small">Heating</div><div class="val">${c.heating_allowed ? "allowed" : "not allowed"}</div></div>
       <div class="row"><div class="grow small">Flow sent</div><div class="val">${c.space_heating_off ? "space heating off" : c.flow_sent != null ? c.flow_sent + " °C" : "—"}</div></div>
       <div class="row"><div class="grow small">Flow delivered</div><div class="val">${n.flow != null ? f1(n.flow) + " °C" + (gap != null ? " · gap " + f1(gap) : "") : "—"}</div></div>
-      </div></section><section><div class="sl">Heat requests <span class="est">— the highest one is sent</span></div>${requests}</section></div>`);
+      </div></section><section><div class="sl">Who wants heat <span class="est">— ${esc(d.who?.summary || "")}</span></div>${requests}</section></div>`);
 
     if (d.diagnostics.length) {
       sections.push(`<section><div class="sl">Diagnostics <span class="est">· each is also a problem sensor in Home Assistant</span></div><div class="band">${d.diagnostics.map((p) =>
@@ -552,14 +557,6 @@ class EbusBoilerPage extends HTMLElement {
     }
 
     sections.push(`<section><div class="sl">Last ${this._s.nowRange === "6h" ? "6" : "24"} hours</div><div class="band">${this._chart(d.chart, d.log, this._s.nowRange === "6h" ? 360 : 1440, true)}</div></section>`);
-
-    sections.push(`<div><section><div class="sl">From Room Thermostat</div>${!this._linked("room_thermostat")
-      ? this._notLinked("Link Room Thermostat to see which rooms are calling for heat.", "room_thermostat")
-      : d.rooms && d.rooms.length
-        ? `<div class="band">${d.rooms.map((r) => `<div class="row rrow"><div class="name">${esc(r.name)}<span class="small"> · ${esc(r.source)}</span></div>
-            <div class="t">${r.temperature != null ? f1(r.temperature) + "°" : "—"}</div><div class="small">→ ${r.target != null ? r.target + "°" : "—"}</div>
-            <span class="${r.action === "heating" ? "status waiting" : "status offline"}">${r.action === "heating" ? "Heating" : "Idle"}</span></div>`).join("")}</div>`
-        : `<div class="band"><div class="row"><div class="grow small">No room is calling for heat.</div></div></div>`}</section></div>`);
 
     return `<main>${sections.join("")}</main>`;
   }

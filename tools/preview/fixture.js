@@ -17,7 +17,7 @@
   const data = {
     now: {
       status: { code: "S.04", label: "Heating: burner on", phase: "heating", explain: "Normal heating. The flame is on and hot water is going to the radiators and floor." },
-      fault: null, flame: true, modulation: 38, flow: 41.2, return: 34.8, pressure: 1.6, pump: 62, pump_state: "on",
+      fault: null, flame: true, modulation: 38, flow: 41.2, return: 34.8, pressure: 1.6, pump: 100, pump_state: "on",
       flow_target: 42, anti_cycling_left: 0, starts_today: { heating: 11, hot_water: 17, unclassified: 2 }, stale: [],
     },
     control: { state: "controlled", enabled: true, restart: "resume", heating_allowed: true, last_sent_at: now - 12,
@@ -32,6 +32,9 @@
     ],
     house: { title: "Heating", pill: "Heating", detail: "Bathroom floor and Bedroom are asking for heat; 42 °C is sent." },
     ufh: null,
+    who: { flow: "40 °C", why: "Radiator rooms get the base flow, 40 °C (Settings → Adaptive flow).", summary: "2 asking · sending 40 °C",
+      rows: [{ name: "Bedroom Thermostat", source: "radiators", temperature: 19.8, target: 19.5, action: "heating", note: null, highest: false },
+             { name: "Office Thermostat", source: "radiators", temperature: 21.1, target: 21, action: "heating", note: null, highest: false }] },
     rooms: [
       { name: "Bathroom floor", source: "floor", temperature: 23.4, target: 22, action: "idle" },
       { name: "Bedroom", source: "radiators", temperature: 19.9, target: 20.5, action: "heating" },

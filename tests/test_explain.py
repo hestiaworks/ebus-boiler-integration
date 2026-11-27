@@ -1,0 +1,70 @@
+"""Who wants heat, and why the boiler sends the flow it sends."""
+
+from custom_components.ebus_boiler.control import Adaptive, Command, Resolved, Settings
+from custom_components.ebus_boiler.explain import who_wants_heat
+from custom_components.ebus_boiler.requests import Request
+
+S = Settings()
+
+
+def req(source, kind, label, flow=None):
+    return Request(source, kind, flow, None, label, "", 1e12)
+
+
+ROOMS = {"room_thermostat.bedroom": {"temperature": 19.8, "target": 19.5, "action": "heating"}}
+
+
+def test_radiators_at_the_base_flow_say_so_and_name_no_temperature():
+    live = [req("room_thermostat.bedroom", "radiator", "Bedroom"), req("room_thermostat.office", "radiator", "Office")]
+    resolved = [Resolved(r.source, "radiator", 40) for r in live]
+    w = who_wants_heat(live, resolved, ROOMS, S, Command(40, 45, False), enabled=True, linked=True, outdoor=None)
+    assert w["flow"] == "40 °C"
+    assert w["why"] == "Radiator rooms get the base flow, 40 °C (Settings → Adaptive flow)."
+    assert w["summary"] == "2 asking · sending 40 °C"
+    bedroom = w["rows"][0]
+    assert (bedroom["name"], bedroom["source"], bedroom["note"]) == ("Bedroom", "radiators", None)
+    assert (bedroom["temperature"], bedroom["target"], bedroom["action"]) == (19.8, 19.5, "heating")
+
+
+def test_a_fixed_request_that_wins_is_named():
+    live = [req("underfloor_heating.floor_minimum", "fixed", "Floor loops", 42), req("room_thermostat.bedroom", "radiator", "Bedroom")]
+    resolved = [Resolved(live[0].source, "fixed", 42), Resolved(live[1].source, "radiator", 40)]
+    w = who_wants_heat(live, resolved, ROOMS, S, Command(42, 45, False), enabled=True, linked=True, outdoor=None)
+    assert w["why"] == "Floor loops asks 42 °C, the highest request. Radiator rooms on their own would get the base flow, 40 °C."
+    assert w["rows"][0]["note"] == "asks 42 °C" and w["rows"][0]["highest"] is True
+    assert w["rows"][1]["note"] is None and w["rows"][1]["highest"] is False
+
+
+def test_an_adaptive_step_names_the_slow_room():
+    live = [req("room_thermostat.bedroom", "radiator", "Bedroom")]
+    w = who_wants_heat(live, [Resolved(live[0].source, "radiator", 44)], ROOMS, S, Command(44, 45, False),
+                       enabled=True, linked=True, outdoor=None)
+    assert w["why"] == "Bedroom is warming slowly, so adaptive flow raised it to 44 °C."
+    assert w["rows"][0]["note"] == "+4 °C · warming slowly"
+
+
+def test_floor_rooms_only():
+    live = [req("room_thermostat.bathroom_floor", "floor", "Bathroom floor")]
+    w = who_wants_heat(live, [Resolved(live[0].source, "floor", None)], {}, S, Command(30, 45, False),
+                       enabled=True, linked=True, outdoor=None)
+    assert w["why"] == "Only floor rooms are asking; the floor loops bring their heat. The lowest flow, 30 °C, is sent."
+    assert w["rows"][0]["source"] == "floor"
+
+
+def test_nobody_asking_and_heating_off():
+    w = who_wants_heat([], [], {}, S, Command(30, 45, True), enabled=True, linked=True, outdoor=None)
+    assert (w["flow"], w["why"], w["summary"]) == ("no heating", "Nobody is asking for heat, so space heating is off.", "nobody asking")
+
+
+def test_control_off_and_nothing_linked():
+    w = who_wants_heat([], [], {}, S, None, enabled=False, linked=True, outdoor=None)
+    assert w["why"] == "Control is off: the boiler runs on its own settings."
+    w = who_wants_heat([], [], {}, S, Command(42, 45, False), enabled=True, linked=False, outdoor=None)
+    assert w["why"] == "Nothing is linked, so the fixed flow from Settings, 42 °C, is sent."
+
+
+def test_a_clamped_flow_says_so():
+    live = [req("underfloor_heating.floor_minimum", "fixed", "Floor loops", 60)]
+    w = who_wants_heat(live, [Resolved(live[0].source, "fixed", 60)], {}, S, Command(55, 45, False),
+                       enabled=True, linked=True, outdoor=None)
+    assert w["why"].endswith("Limited to 55 °C, your highest flow.")

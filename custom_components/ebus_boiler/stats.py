@@ -85,6 +85,13 @@ class StartDetector:
         self._kind = None
         return start
 
+    def ongoing(self, now: float) -> Start | None:
+        """The burn under way, as a provisional Start, or None."""
+        if self._kind is None:
+            return None
+        return Start(self._t, now, self._kind, now - self._burning_since if self._burning_since is not None else 0.0,
+                     self._max_modulation, self._flow, self._setpoint)
+
     def feed(self, sample: Sample) -> Start | None:
         code = normalise(sample.status)
         kind = _BURNING.get(code) or _IGNITING.get(code)
