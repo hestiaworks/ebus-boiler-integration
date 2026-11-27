@@ -37,6 +37,7 @@ LINK_SCHEMA = vol.Schema({
     vol.Required("version"): cv.string,
 })
 UNLINK_SCHEMA = vol.Schema({vol.Required("domain"): cv.string})
+IMPORT_SCHEMA = vol.Schema({vol.Required("path"): cv.string})
 
 
 def _runtime(hass: HomeAssistant):
@@ -111,6 +112,18 @@ async def unlink(runtime, domain: str) -> None:
     async_dispatcher_send(runtime.coordinator.hass, SIGNAL_UPDATE)
 
 
+async def _import_history(hass: HomeAssistant, call: ServiceCall) -> dict:
+    from .backfill import import_csv
+
+    runtime = _runtime(hass)
+    path = call.data["path"]
+    if not hass.config.is_allowed_path(path):
+        raise ServiceValidationError(f"{path} is not in an allowed directory (allowlist_external_dirs)")
+    days = await import_csv(hass, runtime.store, path)
+    async_dispatcher_send(hass, SIGNAL_UPDATE)
+    return {"days": days}
+
+
 @callback
 def async_register_services(hass: HomeAssistant) -> None:
     if hass.services.has_service(DOMAIN, "request_heat"):
@@ -127,6 +140,8 @@ def async_register_services(hass: HomeAssistant) -> None:
                                  supports_response=SupportsResponse.ONLY)
     hass.services.async_register(DOMAIN, "unlink", bind(_unlink), schema=UNLINK_SCHEMA,
                                  supports_response=SupportsResponse.ONLY)
+    hass.services.async_register(DOMAIN, "import_history", bind(_import_history), schema=IMPORT_SCHEMA,
+                                 supports_response=SupportsResponse.OPTIONAL)
 
 
 def watch_linked_entries(hass: HomeAssistant, runtime) -> Callable[[], None]:

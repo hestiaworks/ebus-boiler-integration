@@ -8,9 +8,11 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 
+from .backfill import backfill
 from .const import DOMAIN
 from .coordinator import BoilerCoordinator
 from .ebusd import EbusdClient
+from .logbook import describe_flow_change, log
 from .requests import Requests
 from .services import async_register_services, watch_linked_entries
 from .store import BoilerStore
@@ -34,11 +36,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     client = EbusdClient(entry.data["host"], entry.data["port"])
     coordinator = BoilerCoordinator(hass, client, store, requests)
     runtime = Runtime(entry, store, requests, coordinator)
+
+    def flow_changed(old, new, resolved) -> None:
+        labels = {r.source: r.label for r in requests.live(coordinator.last_sent_at or 0)}
+        what, why = describe_flow_change(old, new, resolved, labels, coordinator.linked())
+        log(hass, store, what, why, "Boiler")
+
+    coordinator.on_flow_change = flow_changed
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = runtime
     async_register_services(hass)
     entry.async_on_unload(watch_linked_entries(hass, runtime))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_create_task(hass, coordinator.async_start())
+    entry.async_create_background_task(hass, backfill(hass, store), "ebus_boiler backfill")
     return True
 
 

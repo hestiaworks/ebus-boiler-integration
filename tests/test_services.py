@@ -76,3 +76,18 @@ async def test_link_drops_when_other_entry_removed(hass, boiler):
     await hass.async_block_till_done()
     assert hass.data[DOMAIN][boiler.entry_id].store.links == {}
     assert boiler.state is ConfigEntryState.LOADED
+
+
+async def test_import_history_refuses_paths_outside_the_allowlist(hass, boiler):
+    with pytest.raises(ServiceValidationError, match="allowed"):
+        await hass.services.async_call(DOMAIN, "import_history", {"path": "/etc/passwd"}, blocking=True,
+                                       return_response=True)
+
+
+async def test_flow_change_is_logged(hass, boiler):
+    from homeassistant.helpers import entity_registry as er
+
+    switch = er.async_get(hass).async_get_entity_id("switch", DOMAIN, f"{boiler.entry_id}_control")
+    await hass.services.async_call("switch", "turn_on", {"entity_id": switch}, blocking=True)
+    [entry] = hass.data[DOMAIN][boiler.entry_id].store.log
+    assert entry.what == "Flow sent 42 °C"
