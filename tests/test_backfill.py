@@ -61,6 +61,13 @@ async def test_backfill_uses_statistics_for_fan_starts(hass):
     start = dt_util.start_of_local_day(dt_util.now() - timedelta(days=5))
     metadata = {"source": "recorder", "statistic_id": "sensor.heating_ebusd_bai_fanstarts", "name": None,
                 "unit_of_measurement": None, "has_mean": False, "has_sum": True}
+    try:  # Home Assistant 2025.10+ wants the mean type spelled out
+        from homeassistant.components.recorder.models import StatisticMeanType
+
+        metadata["mean_type"] = StatisticMeanType.NONE
+        metadata["unit_class"] = None
+    except ImportError:
+        pass
     stats = [{"start": start + timedelta(hours=h), "state": 1000 + h * 6, "sum": h * 6} for h in range(48)]
     async_import_statistics(hass, metadata, stats)
     await async_wait_recording_done(hass)
