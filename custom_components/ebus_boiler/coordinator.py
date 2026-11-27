@@ -8,6 +8,7 @@ method that takes `now`, so the timers and the tests drive the same code.
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 import logging
 import time
 from collections.abc import Callable
@@ -107,6 +108,8 @@ class BoilerCoordinator:
         self._day_starts: list = []
         self._fan_at_day_start: int | None = None
         self.gap_since: float | None = None
+        # The Now chart: one point a minute for the last 24 h.
+        self.chart: deque[dict] = deque(maxlen=1440)
         # Filled in by the integration: room temperatures for adaptive flow,
         # the outdoor average, and the decision log.
         self.rooms: Callable[[], dict[str, tuple[float | None, float | None]]] = lambda: {}
@@ -245,6 +248,9 @@ class BoilerCoordinator:
             self.gap_since = self.gap_since or now
         else:
             self.gap_since = None
+        if not self.chart or now - self.chart[-1]["t"] >= 60:
+            self.chart.append({"t": now, "flow": s.flow, "ret": s.ret, "set": asked, "mod": s.modulation,
+                               "status": s.status, "phase": phase_of(s.status)})
         start = self._detector.feed(Sample(now, s.status, s.modulation, s.flow, asked))
         if start is not None:
             self._day_starts.append(start)

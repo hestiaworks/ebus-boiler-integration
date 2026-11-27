@@ -1,0 +1,138 @@
+"""What the boiler page asks for over the websocket."""
+
+import time
+from dataclasses import replace
+from datetime import date, timedelta
+
+from homeassistant.helpers import entity_registry as er
+
+from custom_components.ebus_boiler.const import DOMAIN
+from custom_components.ebus_boiler.stats import Day
+from custom_components.ebus_boiler.store import Link
+
+
+def rt(hass, boiler):
+    return hass.data[DOMAIN][boiler.entry_id]
+
+
+async def ask(client, n, type_, **data):
+    await client.send_json({"id": n, "type": f"ebus_boiler/{type_}", **data})
+    message = await client.receive_json()
+    assert message["success"], message
+    return message["result"]
+
+
+async def test_subscribe_sends_now_and_updates(hass, boiler, fake_ebusd, hass_ws_client):
+    client = await hass_ws_client(hass)
+    await client.send_json({"id": 1, "type": "ebus_boiler/subscribe"})
+    assert (await client.receive_json())["success"]
+    first = (await client.receive_json())["event"]
+    assert set(first) >= {"now", "control", "requests", "diagnostics", "house", "ufh", "rooms", "chart"}
+    assert first["control"]["state"] in ("controlled", "own_settings", "falling_back")
+    assert first["ufh"] is None  # underfloor heating not linked
+    fake_ebusd.values["Statenumber"] = "4"
+    await rt(hass, boiler).coordinator.async_fast_tick()
+    update = (await client.receive_json())["event"]
+    assert update["now"]["status"] == {"code": "S.04", "label": "Heating: burner on", "phase": "heating",
+                                        "explain": update["now"]["status"]["explain"]}
+
+
+async def test_house_sentence_names_who_asks(hass, boiler, hass_ws_client):
+    runtime = rt(hass, boiler)
+    runtime.store.links["room_thermostat"] = Link("rt", "0.17.0")
+    runtime.requests.upsert("room_thermostat.bedroom", "radiator", None, None, "Bedroom", "0.6 °C below target",
+                            600, time.time(), {"room_thermostat"})
+    client = await hass_ws_client(hass)
+    await client.send_json({"id": 1, "type": "ebus_boiler/subscribe"})
+    await client.receive_json()
+    event = (await client.receive_json())["event"]
+    assert event["house"]["detail"].startswith("Bedroom is asking for heat")
+    [req] = event["requests"]
+    assert (req["label"], req["flow"], req["winner"]) == ("Bedroom", 40, True)
+
+
+async def test_settings_roundtrip_and_validation(hass, boiler, hass_ws_client):
+    client = await hass_ws_client(hass)
+    settings = await ask(client, 1, "settings/get")
+    assert settings["hot_water"] == 45 and settings["restart"] == "resume"
+    settings["hot_water"] = 50
+    settings["adaptive"]["enabled"] = True
+    saved = await ask(client, 2, "settings/save", settings=settings)
+    assert saved["hot_water"] == 50
+    assert rt(hass, boiler).store.settings.adaptive.enabled is True
+    bad = {**settings, "flow_low": 60, "flow_high": 50}
+    await client.send_json({"id": 3, "type": "ebus_boiler/settings/save", "settings": bad})
+    message = await client.receive_json()
+    assert not message["success"]
+    assert "flow" in message["error"]["message"].lower()
+
+
+async def test_codes(hass, boiler, hass_ws_client):
+    client = await hass_ws_client(hass)
+    codes = await ask(client, 1, "codes")
+    assert codes["status"]["S.04"]["label"] == "Heating: burner on"
+    assert codes["fault"]["F.22"]["who"] == "you"
+
+
+def a_day(d, heating, source="module"):
+    return Day(d, heating, 10, 0, 100, 20, 0.1, 0.5, 34, 15, 40, None, source != "module", source)
+
+
+async def test_compare_defaults_to_before_module_for_60_days(hass, boiler, hass_ws_client):
+    runtime = rt(hass, boiler)
+    today = date.today()
+    takeover = today - timedelta(days=10)
+    runtime.store.takeover_at = time.mktime(takeover.timetuple())
+    for i in range(1, 30):
+        d = today - timedelta(days=i)
+        runtime.store.days[d.isoformat()] = a_day(d.isoformat(), 20 if d < takeover else 10,
+                                                  "boiler_test" if d < takeover else "module")
+    client = await hass_ws_client(hass)
+    result = await ask(client, 1, "history", range="7d")
+    assert result["compare"] == "before_module"
+    assert result["kpis"]["heating_starts_per_day"] == 10
+    assert result["base_kpis"]["heating_starts_per_day"] == 20
+    assert result["takeover_at"] == runtime.store.takeover_at
+    assert len(result["starts_per_day"]) == 7
+    assert result["heat_split"] is None
+
+
+async def test_history_previous_period(hass, boiler, hass_ws_client):
+    runtime = rt(hass, boiler)
+    today = date.today()
+    for i in range(1, 15):
+        d = (today - timedelta(days=i)).isoformat()
+        runtime.store.days[d] = a_day(d, 5 if i <= 7 else 9)
+    client = await hass_ws_client(hass)
+    result = await ask(client, 1, "history", range="7d", compare="previous")
+    assert result["base_kpis"]["heating_starts_per_day"] == 9
+
+
+async def test_link_calls_the_other_module(hass, boiler, hass_ws_client):
+    calls = []
+
+    async def other_link(call):
+        calls.append(dict(call.data))
+        return {"entry_id": "rt-entry", "version": "0.17.0"}
+
+    from homeassistant.core import SupportsResponse
+    hass.services.async_register("room_thermostat", "link", other_link, supports_response=SupportsResponse.ONLY)
+    client = await hass_ws_client(hass)
+    await ask(client, 1, "link", domain="room_thermostat")
+    assert calls == [{"domain": "ebus_boiler", "entry_id": boiler.entry_id, "version": "0.1.0"}]
+    assert rt(hass, boiler).store.links["room_thermostat"] == Link("rt-entry", "0.17.0")
+
+
+async def test_link_missing_module_errors(hass, boiler, hass_ws_client):
+    client = await hass_ws_client(hass)
+    await client.send_json({"id": 1, "type": "ebus_boiler/link", "domain": "underfloor_heating"})
+    message = await client.receive_json()
+    assert not message["success"]
+    assert "not installed" in message["error"]["message"]
+
+
+async def test_control_toggle(hass, boiler, fake_ebusd, hass_ws_client):
+    client = await hass_ws_client(hass)
+    await ask(client, 1, "control", enabled=True)
+    assert rt(hass, boiler).store.enabled is True
+    assert fake_ebusd.writes

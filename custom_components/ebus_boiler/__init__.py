@@ -16,6 +16,7 @@ from .logbook import describe_flow_change, log
 from .requests import Requests
 from .services import async_register_services, watch_linked_entries
 from .store import BoilerStore
+from .websocket import async_register as async_register_websocket
 
 PLATFORMS = [Platform.SWITCH, Platform.NUMBER, Platform.SENSOR, Platform.BINARY_SENSOR]
 
@@ -45,6 +46,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     coordinator.on_flow_change = flow_changed
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = runtime
     async_register_services(hass)
+    if not hass.data.get(f"{DOMAIN}_ws"):
+        async_register_websocket(hass)
+        hass.data[f"{DOMAIN}_ws"] = True
     entry.async_on_unload(watch_linked_entries(hass, runtime))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_create_task(hass, coordinator.async_start())

@@ -1,0 +1,293 @@
+"""What the boiler page asks for.
+
+`subscribe` pushes the Now tab on every tick; the rest are one-off reads and
+writes. Linked modules' data is read from their entities by unique id
+(heating-modules contract), never from their internals.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import asdict, replace
+from datetime import date, timedelta
+from typing import Any
+
+import voluptuous as vol
+from homeassistant.components import websocket_api
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
+from homeassistant.util import dt as dt_util
+
+from . import codes
+from .const import DOMAIN, FLOW_LIMITS, HOT_WATER_RANGE, RESTART_OPTIONS, SIGNAL_UPDATE
+from .control import Adaptive, Settings
+from .services import own_version
+from .stats import burn_histogram, kpis
+
+BEFORE_MODULE_DEFAULT_DAYS = 60
+RANGES = {"24h": 1, "7d": 7, "30d": 30}
+
+
+def _runtime(hass):
+    from . import runtime_of
+
+    runtime = runtime_of(hass)
+    if runtime is None:
+        raise ValueError("The boiler is not set up")
+    return runtime
+
+
+def _code(code: str | None) -> dict | None:
+    if not code:
+        return None
+    c = codes.lookup(code)
+    return {"code": c.code, "label": c.label, "phase": c.phase, "explain": c.explain} | (
+        {"who": c.who, "action": c.action, "severity": c.severity} if c.code.startswith("F") else {})
+
+
+def _entity_state(hass, domain: str, unique_id: str):
+    entity_id = er.async_get(hass).async_get_entity_id("climate", domain, unique_id) or \
+        er.async_get(hass).async_get_entity_id("sensor", domain, unique_id)
+    return hass.states.get(entity_id) if entity_id else None
+
+
+def _rooms(hass, runtime, live) -> list[dict]:
+    if "room_thermostat" not in runtime.store.links:
+        return None
+    out = []
+    for request in live:
+        if not request.source.startswith("room_thermostat."):
+            continue
+        room = request.source.split(".", 1)[1].removesuffix("_floor")
+        state = _entity_state(hass, "room_thermostat", room)
+        attrs = state.attributes if state else {}
+        out.append({"name": request.label, "source": "floor" if request.kind == "floor" else "radiators",
+                    "temperature": attrs.get("current_temperature"), "target": attrs.get("temperature"),
+                    "action": attrs.get("hvac_action")})
+    return out
+
+
+def _house(snapshot, live, command) -> dict:
+    fault = snapshot.fault
+    if fault:
+        return {"title": "Stopped by a fault", "pill": "Fault",
+                "detail": f"{fault}: the boiler is locked out until it is reset. Rooms will slowly cool."}
+    phase = codes.phase_of(snapshot.status) if snapshot.status else "unknown"
+    names = [r.label for r in live]
+    sent = f"{round(command.flow)} °C is sent" if command and not command.disable_hc else "space heating is off"
+    if names:
+        who = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+        verb = "is" if len(names) == 1 else "are"
+        detail = f"{who} {verb} asking for heat; {sent}."
+    else:
+        detail = f"Nothing is asking for heat; {sent}."
+    title, pill = {"heating": ("Heating", "Heating"), "hot_water": ("Making hot water", "Hot water"),
+                   "waiting": ("Waiting", "Waiting")}.get(phase, ("Idle", "Idle"))
+    return {"title": title, "pill": pill, "detail": detail}
+
+
+def now_payload(hass: HomeAssistant) -> dict[str, Any]:
+    runtime = _runtime(hass)
+    c, now = runtime.coordinator, time.time()
+    s = c.snapshot
+    live = runtime.requests.live(now)
+    resolved = {r.source: r.flow for r in c.resolved(now)}
+    winner = max((f for f in resolved.values() if f is not None), default=None)
+    today = c.today()
+    return {
+        "now": {"status": _code(s.status), "fault": _code(s.fault), "flame": s.flame, "modulation": s.modulation,
+                "flow": s.flow, "return": s.ret, "pressure": s.pressure, "pump": s.pump, "pump_state": s.pump_state,
+                "flow_target": s.setpoint_d05, "anti_cycling_left": s.anti_cycling_left,
+                "starts_today": {"heating": today.starts_heating, "hot_water": today.starts_hot_water,
+                                 "unclassified": today.starts_unclassified},
+                "stale": sorted(s.stale)},
+        "control": {"state": c.state(now), "enabled": c.enabled, "restart": runtime.store.settings.restart,
+                    "heating_allowed": runtime.store.settings.heating_allowed,
+                    "last_sent_at": c.last_sent_at, "last_ok_at": c.last_ok_at,
+                    "flow_sent": round(c.last_command.flow) if c.last_command else None,
+                    "space_heating_off": c.last_command.disable_hc if c.last_command else None,
+                    "linked": sorted(runtime.store.links)},
+        "requests": [{"source": r.source, "kind": r.kind, "label": r.label, "reason": r.reason,
+                      "flow": resolved.get(r.source), "expires_in": round(r.expires_at - now),
+                      "winner": winner is not None and resolved.get(r.source) == winner} for r in live],
+        "diagnostics": [asdict(p) for p in c.problems(now)],
+        "house": _house(s, live, c.last_command),
+        "ufh": None,  # Underfloor heating does not exist yet; its plan fills this in.
+        "rooms": _rooms(hass, runtime, live),
+        "chart": list(c.chart),
+    }
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "ebus_boiler/subscribe"})
+@websocket_api.async_response
+async def ws_subscribe(hass, connection, msg) -> None:
+    @callback
+    def push() -> None:
+        connection.send_message(websocket_api.event_message(msg["id"], now_payload(hass)))
+
+    connection.subscriptions[msg["id"]] = async_dispatcher_connect(hass, SIGNAL_UPDATE, push)
+    connection.send_result(msg["id"])
+    push()
+
+
+def _period(store_days: dict, start: date, end: date) -> list:
+    return [store_days[d] for d in sorted(store_days) if start.isoformat() <= d <= end.isoformat()]
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({
+    vol.Required("type"): "ebus_boiler/history",
+    vol.Optional("range", default="7d"): vol.In(["24h", "7d", "30d", "custom"]),
+    vol.Optional("start"): str, vol.Optional("end"): str,
+    vol.Optional("compare"): vol.Any(None, vol.In(["before_module", "previous", "custom"])),
+    vol.Optional("compare_start"): str, vol.Optional("compare_end"): str,
+})
+@websocket_api.async_response
+async def ws_history(hass, connection, msg) -> None:
+    runtime = _runtime(hass)
+    store, c = runtime.store, runtime.coordinator
+    today = dt_util.now().date()
+    if msg["range"] == "custom":
+        start, end = date.fromisoformat(msg["start"]), date.fromisoformat(msg["end"])
+    else:
+        end = today - timedelta(days=1) if msg["range"] != "24h" else today
+        start = end - timedelta(days=RANGES[msg["range"]] - 1)
+    days = {**store.days}
+    if c._day:
+        days[c.today().date] = c.today()
+    current = _period(days, start, end)
+    takeover = dt_util.as_local(dt_util.utc_from_timestamp(store.takeover_at)).date() if store.takeover_at else None
+    compare = msg.get("compare", "default")
+    if compare == "default":
+        compare = "before_module" if takeover and (today - takeover).days <= BEFORE_MODULE_DEFAULT_DAYS else "previous"
+    if compare == "before_module" and takeover:
+        base = [d for d in _period(days, date(2026, 10, 17), takeover - timedelta(days=1))]
+    elif compare == "previous":
+        span = (end - start).days + 1
+        base = _period(days, start - timedelta(days=span), start - timedelta(days=1))
+    elif compare == "custom":
+        base = _period(days, date.fromisoformat(msg["compare_start"]), date.fromisoformat(msg["compare_end"]))
+    else:
+        base = []
+    starts = [x for x in store.starts if start.isoformat() <= dt_util.as_local(dt_util.utc_from_timestamp(x.t)).date().isoformat() <= end.isoformat()]
+    connection.send_result(msg["id"], {
+        "range": [start.isoformat(), end.isoformat()], "compare": compare,
+        "kpis": kpis(current), "base_kpis": kpis(base) if base else None,
+        "base_approximate": any(d.approximate for d in base),
+        "starts_per_day": [{"date": d.date, "heating": d.starts_heating, "hot_water": d.starts_hot_water,
+                            "unclassified": d.starts_unclassified, "approximate": d.approximate, "source": d.source}
+                           for d in current],
+        "burns": burn_histogram(starts),
+        "log": [asdict(e) for e in store.log if start.isoformat() <= dt_util.as_local(dt_util.utc_from_timestamp(e.t)).date().isoformat() <= end.isoformat()],
+        "counters": {"ignitions": c.snapshot.fan_starts, "fan_hours": c.snapshot.fan_hours,
+                     "heating_hours": c.snapshot.heating_hours},
+        "day_chart": list(c.chart),
+        "heat_split": None,  # needs Underfloor heating's loop flows; its plan adds this
+        "takeover_at": store.takeover_at,
+    })
+
+
+def _validate(data: dict) -> Settings:
+    adaptive = Adaptive(**{k: v for k, v in (data.get("adaptive") or {}).items() if k in Adaptive.__dataclass_fields__})
+    known = {k: v for k, v in data.items() if k in Settings.__dataclass_fields__ and k != "adaptive"}
+    settings = Settings(**known, adaptive=adaptive)
+    lo, hi = FLOW_LIMITS
+    for name in ("flow_low", "flow_high", "flow_unlinked"):
+        if not lo <= getattr(settings, name) <= hi:
+            raise vol.Invalid(f"Flow temperatures must be {lo}–{hi} °C")
+    if settings.flow_low >= settings.flow_high:
+        raise vol.Invalid("The lowest flow must be below the highest flow")
+    if not HOT_WATER_RANGE[0] <= settings.hot_water <= HOT_WATER_RANGE[1]:
+        raise vol.Invalid("Hot water must be 35–55 °C, the boiler's range")
+    if settings.restart not in RESTART_OPTIONS:
+        raise vol.Invalid("Unknown restart behaviour")
+    return settings
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "ebus_boiler/settings/get"})
+@callback
+def ws_settings_get(hass, connection, msg) -> None:
+    connection.send_result(msg["id"], asdict(_runtime(hass).store.settings))
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "ebus_boiler/settings/save", vol.Required("settings"): dict})
+@websocket_api.async_response
+async def ws_settings_save(hass, connection, msg) -> None:
+    runtime = _runtime(hass)
+    try:
+        settings = _validate(msg["settings"])
+    except (vol.Invalid, TypeError) as err:
+        connection.send_error(msg["id"], "invalid", str(err))
+        return
+    runtime.store.settings = settings
+    await runtime.store.async_save()
+    await runtime.coordinator.async_request_changed(request_ended=True)
+    connection.send_result(msg["id"], asdict(settings))
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "ebus_boiler/control", vol.Required("enabled"): bool})
+@websocket_api.async_response
+async def ws_control(hass, connection, msg) -> None:
+    try:
+        await _runtime(hass).coordinator.async_set_enabled(msg["enabled"])
+    except Exception as err:  # noqa: BLE001 - shown to the person who pressed it
+        connection.send_error(msg["id"], "refused", str(err))
+        return
+    connection.send_result(msg["id"], {"enabled": msg["enabled"]})
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "ebus_boiler/codes"})
+@callback
+def ws_codes(hass, connection, msg) -> None:
+    connection.send_result(msg["id"], {name: codes.section(name) for name in ("status", "fault", "diagnostic")})
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "ebus_boiler/link", vol.Required("domain"): str})
+@websocket_api.async_response
+async def ws_link(hass, connection, msg) -> None:
+    from .store import Link
+
+    runtime, domain = _runtime(hass), msg["domain"]
+    if not hass.services.has_service(domain, "link"):
+        connection.send_error(msg["id"], "not_installed", f"{domain} is not installed, or too old to link")
+        return
+    try:
+        answer = await hass.services.async_call(
+            domain, "link", {"domain": DOMAIN, "entry_id": runtime.entry.entry_id, "version": await own_version(hass)},
+            blocking=True, return_response=True)
+    except Exception as err:  # noqa: BLE001 - the other module's own words
+        connection.send_error(msg["id"], "refused", str(err))
+        return
+    runtime.store.links[domain] = Link(answer["entry_id"], answer["version"])
+    await runtime.store.async_save()
+    connection.send_result(msg["id"], {"linked": domain})
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "ebus_boiler/unlink", vol.Required("domain"): str})
+@websocket_api.async_response
+async def ws_unlink(hass, connection, msg) -> None:
+    from .services import unlink
+
+    runtime, domain = _runtime(hass), msg["domain"]
+    if hass.services.has_service(domain, "unlink"):
+        try:
+            await hass.services.async_call(domain, "unlink", {"domain": DOMAIN}, blocking=True, return_response=True)
+        except Exception:  # noqa: BLE001 - unlinking our side matters more
+            pass
+    await unlink(runtime, domain)
+    connection.send_result(msg["id"], {"unlinked": domain})
+
+
+@callback
+def async_register(hass: HomeAssistant) -> None:
+    for command in (ws_subscribe, ws_history, ws_settings_get, ws_settings_save, ws_control, ws_codes, ws_link,
+                    ws_unlink):
+        websocket_api.async_register_command(hass, command)
