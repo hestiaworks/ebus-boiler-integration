@@ -281,6 +281,7 @@ section{min-width:0}
 :host{display:block;height:100%}
 .bp{min-height:100%}
 .empty{padding:20px 16px;color:var(--muted)}
+@container page (max-width:760px){.bc-xax span.alt{display:none}}
 .hatched{background-image:repeating-linear-gradient(45deg,transparent 0 3px,rgba(255,255,255,.18) 3px 5px)}
 `;
 
@@ -417,6 +418,7 @@ class EbusBoilerPage extends HTMLElement {
     else if (act === "range") this._set({ range: v });
     else if (act === "compare") this._set({ compare: v });
     else if (act === "ref") this._set({ ref: v });
+    else if (act === "all-log") this._set({ allLog: !this._s.allLog });
     else if (act === "control") this._ws({ type: "ebus_boiler/control", enabled: v === "on" });
     else if (act === "restart" && this._draft) { this._draft.restart = v; this._render(); }
     else if (act === "revert") { this._draft = JSON.parse(JSON.stringify(this._settings)); this._error = null; this._render(); }
@@ -663,7 +665,9 @@ class EbusBoilerPage extends HTMLElement {
       const h = new Date(t * 1000).getHours();
       if (span > 400 && h % 3) continue;
       const tr = p < 2 ? "translateX(0)" : p > 98 ? "translateX(-100%)" : "translateX(-50%)";
-      xl.push(`<span style="left:${p.toFixed(2)}%;transform:${tr}">${String(h).padStart(2, "0")}:00</span>`);
+      // On a phone every other label is hidden, so they never run together.
+      const alt = (span > 400 ? h / 3 : h) % 2 ? " class=\"alt\"" : "";
+      xl.push(`<span${alt} style="left:${p.toFixed(2)}%;transform:${tr}">${String(h).padStart(2, "0")}:00</span>`);
     }
 
     const chip = (k, label, swatch) => `<button class="lg${hidden.has(k) ? " off" : ""}" aria-pressed="${!hidden.has(k)}" data-act="series" data-v="${k}">${swatch}${label}</button>`;
@@ -714,7 +718,86 @@ class EbusBoilerPage extends HTMLElement {
   // ---- History and Settings (Tasks 13 and 14) ---------------------------
 
   _historyTab() {
-    return `<main><div class="empty">History loads here.</div></main>`;
+    const h = this._history;
+    const ranges = [["24h", "24 h"], ["7d", "7 d"], ["30d", "30 d"]];
+    const cmpOpts = [["default", "Before this module, then previous"], ["before_module", "Before this module ≈"], ["previous", "Previous period"], ["none", "No comparison"]];
+    const toolbar = `<div class="toolbar"><div class="seg" role="group" aria-label="Range">${ranges.map(([v, l]) =>
+      `<button class="${v === this._s.range ? "on" : ""}" data-act="range" data-v="${v}">${l}</button>`).join("")}</div><span class="spacer"></span>
+      <div class="seg" role="group" aria-label="Compare with">${cmpOpts.slice(1).map(([v, l]) =>
+        `<button class="${(this._s.compare === v || (this._s.compare === "default" && h?.compare === v)) ? "on" : ""}" data-act="compare" data-v="${v}">${l}</button>`).join("")}</div></div>`;
+    if (!h) return `<main>${toolbar}<div class="empty">Loading history…</div></main>`;
+    const fmtD = (iso) => new Date(iso + "T12:00").toLocaleDateString([], { day: "numeric", month: "short" });
+    const period = h.range[0] === h.range[1] ? fmtD(h.range[0]) : `${fmtD(h.range[0])} – ${fmtD(h.range[1])}`;
+    const cmpName = { before_module: "before this module (≈)", previous: "the previous period" }[h.compare];
+    const k = h.kpis, b = h.base_kpis;
+    const pct = (cur, was) => (cur == null || !was ? "" : `${cur >= was ? "+" : "−"}${Math.abs(Math.round(((cur - was) / was) * 100))} %`);
+    const KPI = [
+      ["heating_starts_per_day", "Heating starts / day", (v) => v.toFixed(0), "", true],
+      ["median_heating_burn", "Median heating burn", (v) => v.toFixed(1), "min", false],
+      ["heating_duty", "Heating duty cycle", (v) => Math.round(v * 100), "%", null],
+      ["median_pause", "Median pause", (v) => v.toFixed(0), "min", false],
+      ["hot_water_starts_per_day", "Hot water starts / day", (v) => v.toFixed(0), "", null],
+      ["burner_pct_while_burning", "Burner % while burning", (v) => v.toFixed(0), "%", null],
+      ["at_minimum_share", "Burn time at minimum", (v) => Math.round(v * 100), "%", null],
+    ];
+    const minExplain = "This boiler cannot burn below about 6.6 kW (≈ 33 % of its 20 kW at floor temperatures). When the house needs less, it can only run in bursts: light at minimum, overshoot, stop, wait out the anti-cycling pause. A high share at minimum means the load is below what the boiler can turn down to.";
+    const kpiInfo = { burner_pct_while_burning: ["Burner % while burning", "Average burner power while the flame is on. " + minExplain], at_minimum_share: ["Burn time at minimum", "Share of heating burn time spent at the lowest power. " + minExplain] };
+    const cells = KPI.map(([key, label, fmt, unit, lowerBetter]) => {
+      const v = k[key], w = b ? b[key] : null;
+      const cls = lowerBetter == null || v == null || w == null ? "delta" : "delta " + ((v < w) === lowerBetter ? "good" : "bad");
+      const inf = kpiInfo[key] ? this._info("k-" + key, ...kpiInfo[key], key === "at_minimum_share") : "";
+      return `<div class="cell"><span class="lbl codeline">${label}${inf}</span><span class="read">${v == null ? "—" : fmt(v)}<span class="unit">${unit}</span></span>${
+        b ? `<span class="small">was ${w == null ? "—" : (h.base_approximate ? "≈ " : "") + fmt(w) + (unit ? " " + unit : "")} <span class="${cls}">${pct(v, w)}</span></span>` : ""}</div>`;
+    }).join("") + `<div class="cell"><span class="lbl">Loops open · average</span><span class="read">—</span><span class="small">${
+      this._linked("underfloor_heating") ? "from Underfloor heating" : "link Underfloor heating to see it"}</span></div>`;
+
+    const days = h.starts_per_day;
+    const baseDay = b ? (b.heating_starts_per_day || 0) + (b.hot_water_starts_per_day || 0) : 0;
+    const maxS = Math.max(10, baseDay, ...days.map((d) => d.heating + d.hot_water + d.unclassified));
+    const top = Math.ceil(maxS / 20) * 20;
+    const bars = days.length ? `<div class="chart"><div class="bars">${[top, top / 2, 0].map((v) => `<div class="ylab" style="top:${100 - (v / top) * 100}%">${v}</div>`).join("")}${days.map((d) => {
+      const tot = d.heating + d.hot_water + d.unclassified;
+      return `<div class="day">${b ? `<div class="stack" style="height:${(baseDay / top) * 100}%" title="Before: ≈ ${Math.round(baseDay)} starts a day"><div style="flex:1;background:var(--c-base)"></div></div>` : ""}
+        <div class="stack${d.approximate ? " hatched" : ""}" style="height:${(tot / top) * 100}%" title="${tot} starts · ${d.heating} heating, ${d.hot_water} hot water${d.unclassified ? ", " + d.unclassified + " too short to classify" : ""}${d.approximate ? " · approximate, from " + d.source : ""}">
+        <div style="flex:${d.heating};background:var(--accent)"></div><div style="flex:${d.hot_water};background:var(--c-hw)"></div><div style="flex:${d.unclassified};background:var(--muted)"></div></div></div>`;
+    }).join("")}</div><div class="days">${days.map((d) => `<div>${new Date(d.date + "T12:00").toLocaleDateString([], { weekday: "short", day: "numeric" })}</div>`).join("")}</div></div>
+      <div class="legend"><span><i class="sw box" style="background:var(--accent)"></i>Heating</span><span><i class="sw box" style="background:var(--c-hw)"></i>Hot water</span><span><i class="sw box" style="background:var(--muted)"></i>Too short to classify</span>${
+        b ? `<span><i class="sw box" style="background:var(--c-base)"></i>Comparison, per day</span>` : ""}<span><i class="sw box hatched" style="background:var(--raised)"></i>Approximate</span></div>`
+      : `<div class="empty">No days recorded in this range yet.</div>`;
+
+    const BURNS = [["under_5", "Under 5 min"], ["5_15", "5–15 min"], ["over_15", "Over 15 min"]];
+    const burns = BURNS.map(([key, label]) => {
+      const cur = Math.round((h.burns[key] || 0) * 100), was = h.base_burns ? Math.round((h.base_burns[key] || 0) * 100) : null;
+      return `<div class="hrow"><div class="small">${label}</div><div class="htrack"><div style="width:${cur}%;background:var(--accent)"></div>${
+        was != null ? `<div style="width:${was}%;background:var(--c-base)"></div>` : ""}</div><div style="text-align:right">${cur} %${was != null ? `<div class="small">was ${was} %</div>` : ""}</div></div>`;
+    }).join("");
+
+    const log = [...h.log].reverse();
+    const logRows = log.length ? log.slice(0, this._s.allLog ? log.length : 7).map((e) =>
+      `<div class="row log"><span class="time">${hhmm(e.t)}</span><div class="grow"><div>${esc(e.what)}</div><div class="sub">${esc(e.why)}</div></div><span class="small src">${esc(e.source)}</span></div>`).join("")
+      : `<div class="row"><div class="grow small">No decisions logged in this range.</div></div>`;
+    const more = log.length > 7 ? `<div class="row"><div class="grow small">${this._s.allLog ? log.length : 7} of ${log.length} entries</div><button class="btn sm quiet" data-act="all-log">${this._s.allLog ? "Show fewer" : "Show all"}</button></div>` : "";
+
+    const ctr = h.counters;
+    const num = (v) => (v == null ? "—" : Math.round(v).toLocaleString());
+    const counters = `<div class="row ctr"><span class="lbl">Counter</span><span class="lbl v">Total</span><span class="lbl v"></span></div>
+      <div class="row ctr"><span class="nm">Ignitions${this._info("c-ign", "Ignitions", "Every burner start the boiler has counted since installation, heating and hot water together (ebusd: FanStarts).")}</span><span class="v">${num(ctr.ignitions)}</span><span class="v"></span></div>
+      <div class="row ctr"><span class="nm">Burner fan hours${this._info("c-fan", "Burner fan hours", "Hours the burner fan has run since installation (ebusd: FanHours).")}</span><span class="v">${num(ctr.fan_hours)} h</span><span class="v"></span></div>
+      <div class="row ctr"><span class="nm">Heating hours${this._info("c-hc", "Heating hours", "Burner hours in heating since installation (d.80; ebusd: HcHours).", true)}</span><span class="v">${num(ctr.heating_hours)} h</span><span class="v"></span></div>
+      <div class="row tall"><div class="grow small">This boiler does not report hot water hours or starts sanely over eBUS, so only the totals above are shown.</div></div>`;
+
+    const takeover = h.takeover_at ? `<div class="small kpinote">This module took over on ${new Date(h.takeover_at * 1000).toLocaleDateString([], { day: "numeric", month: "short" })}.</div>` : "";
+    return `<main>${toolbar}
+      <section><div class="sl">${period}${cmpName ? `<span class="est">vs ${cmpName}</span>` : ""}</div><div class="grid g4">${cells}</div>
+        <div class="small kpinote">Heating burns only. Hot water burns (S.10–S.17) are counted separately, because every hot tap fires this combi boiler. Before this module means the boiler_test weeks (17 Oct to the day this module took over). Those days are rebuilt from Home Assistant's history, sampled once a minute, so their figures are approximate (≈) and very short burns may be missed.</div>${takeover}</section>
+      <div class="split"><section><div class="sl">Burner starts per day <span class="est">— heating and hot water</span></div><div class="band">${bars}</div></section>
+        <section><div class="sl">How long heating burns last</div><div class="band burns">${burns}<div class="small note">Heating burns under 5 minutes are short cycling: the burner lights, overshoots and stops. Fewer is better. Hot water burns are short by nature and are not shown here.</div></div></section></div>
+      <div class="split"><section><div class="sl">Decision log <span class="est">— also written to the Home Assistant logbook</span></div><div class="band">${logRows}${more}</div></section>
+        <section><div class="sl">Lifetime counters <span class="est">— read from the boiler</span></div><div class="band">${counters}</div></section></div>
+      <section><div class="sl">Temperatures · last 24 hours</div><div class="band">${this._chart(h.day_chart, h.log, 1440, false)}</div></section>
+      <section><div class="sl">Where the heat went <span class="est">≈ estimate · kWh per day</span></div>${
+        this._linked("underfloor_heating") ? `<div class="empty">Collecting the floor's share…</div>` : this._notLinked("Link Underfloor heating to split the burner's output between the floor and the radiators.", "underfloor_heating")}</section>
+      </main>`;
   }
 
   _settingsTab() {

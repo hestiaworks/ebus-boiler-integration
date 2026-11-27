@@ -164,15 +164,21 @@ async def ws_history(hass, connection, msg) -> None:
     if compare == "default":
         compare = "before_module" if takeover and (today - takeover).days <= BEFORE_MODULE_DEFAULT_DAYS else "previous"
     if compare == "before_module" and takeover:
-        base = [d for d in _period(days, date(2026, 10, 17), takeover - timedelta(days=1))]
+        base_range = (date(2026, 10, 17), takeover - timedelta(days=1))
     elif compare == "previous":
         span = (end - start).days + 1
-        base = _period(days, start - timedelta(days=span), start - timedelta(days=1))
+        base_range = (start - timedelta(days=span), start - timedelta(days=1))
     elif compare == "custom":
-        base = _period(days, date.fromisoformat(msg["compare_start"]), date.fromisoformat(msg["compare_end"]))
+        base_range = (date.fromisoformat(msg["compare_start"]), date.fromisoformat(msg["compare_end"]))
     else:
-        base = []
-    starts = [x for x in store.starts if start.isoformat() <= dt_util.as_local(dt_util.utc_from_timestamp(x.t)).date().isoformat() <= end.isoformat()]
+        base_range = None
+    base = _period(days, *base_range) if base_range else []
+    def local(t: float) -> str:
+        return dt_util.as_local(dt_util.utc_from_timestamp(t)).date().isoformat()
+
+    starts = [x for x in store.starts if start.isoformat() <= local(x.t) <= end.isoformat()]
+    base_starts = ([x for x in store.starts if base_range[0].isoformat() <= local(x.t) <= base_range[1].isoformat()]
+                   if base_range else [])
     connection.send_result(msg["id"], {
         "range": [start.isoformat(), end.isoformat()], "compare": compare,
         "kpis": kpis(current), "base_kpis": kpis(base) if base else None,
@@ -181,6 +187,7 @@ async def ws_history(hass, connection, msg) -> None:
                             "unclassified": d.starts_unclassified, "approximate": d.approximate, "source": d.source}
                            for d in current],
         "burns": burn_histogram(starts),
+        "base_burns": burn_histogram(base_starts) if base_starts else None,
         "log": [asdict(e) for e in store.log if start.isoformat() <= dt_util.as_local(dt_util.utc_from_timestamp(e.t)).date().isoformat() <= end.isoformat()],
         "counters": {"ignitions": c.snapshot.fan_starts, "fan_hours": c.snapshot.fan_hours,
                      "heating_hours": c.snapshot.heating_hours},

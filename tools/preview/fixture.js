@@ -45,6 +45,16 @@
   const codes = { status: { "S.04": { label: "Heating: burner on", explain: "Normal heating." }, "S.08": { label: "Heating: anti-cycling pause", explain: "Waiting before the burner may relight." }, "S.00": { label: "No heat needed", explain: "Idle." }, "S.07": { label: "Heating: pump overrun", explain: "Pump runs on." }, "S.14": { label: "Hot water: burner on", explain: "A hot tap." }, "S.03": { label: "Heating: igniting", explain: "Spark." } }, fault: {}, diagnostic: {} };
   const settings = { flow_low: 30, flow_high: 55, flow_unlinked: 42, hot_water: 45, heating_allowed: true, space_off_when_idle: true, restart: "resume",
     adaptive: { enabled: false, base: 40, step: 2, too_slow: 0.2, wait_min: 30, ceiling: 55, back_within: 0.3, weather_curve: false } };
+  const iso = (dAgo) => { const d = new Date(Date.now() - dAgo * 86400000); return d.toISOString().slice(0, 10); };
+  const history = {
+    range: [iso(7), iso(1)], compare: "before_module", base_approximate: true, takeover_at: now - 10 * 86400,
+    kpis: { heating_starts_per_day: 11, median_heating_burn: 18.5, heating_duty: 0.15, median_pause: 52, hot_water_starts_per_day: 17, burner_pct_while_burning: 34, at_minimum_share: 0.78 },
+    base_kpis: { heating_starts_per_day: 48, median_heating_burn: 3.4, heating_duty: 0.11, median_pause: 13, hot_water_starts_per_day: 19, burner_pct_while_burning: 41, at_minimum_share: 0.64 },
+    starts_per_day: [7, 6, 5, 4, 3, 2, 1].map((a, i) => ({ date: iso(a), heating: [10, 12, 9, 11, 13, 10, 11][i], hot_water: [16, 18, 15, 17, 20, 19, 17][i], unclassified: [2, 1, 0, 3, 1, 2, 1][i], approximate: false, source: "module" })),
+    burns: { under_5: 0.09, "5_15": 0.34, over_15: 0.57 }, base_burns: null,
+    log: data.log, counters: { ignitions: 27190, fan_hours: 801, heating_hours: 668 }, day_chart: chart, heat_split: null,
+  };
+  window.PREVIEW_ANSWERS = { "ebus_boiler/history": history };
   window.PREVIEW_HASS = {
     connection: { subscribeMessage: async (cb) => { setTimeout(() => cb(data), 0); return () => {}; } },
     callWS: async (msg) => (msg.type === "ebus_boiler/codes" ? codes : msg.type === "ebus_boiler/settings/get" ? settings : window.PREVIEW_ANSWERS?.[msg.type] ?? {}),

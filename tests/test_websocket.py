@@ -136,3 +136,18 @@ async def test_control_toggle(hass, boiler, fake_ebusd, hass_ws_client):
     await ask(client, 1, "control", enabled=True)
     assert rt(hass, boiler).store.enabled is True
     assert fake_ebusd.writes
+
+
+async def test_history_base_burns_from_previous_period(hass, boiler, hass_ws_client):
+    from custom_components.ebus_boiler.stats import Start
+
+    runtime = rt(hass, boiler)
+    now = time.time()
+    runtime.store.starts = [Start(now - 10 * 86400, now - 10 * 86400 + 180, "heating", 180, 40, 35, 42),
+                            Start(now - 3 * 86400, now - 3 * 86400 + 1200, "heating", 1200, 40, 35, 42)]
+    client = await hass_ws_client(hass)
+    result = await ask(client, 1, "history", range="7d", compare="previous")
+    assert result["burns"]["over_15"] == 1.0
+    assert result["base_burns"]["under_5"] == 1.0
+    result = await ask(client, 2, "history", range="7d", compare=None)
+    assert result["base_burns"] is None
