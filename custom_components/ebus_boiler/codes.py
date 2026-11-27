@@ -27,9 +27,19 @@ class Code(NamedTuple):
     action: str | None = None
 
 
+_LOADED_IN_EXECUTOR = False
+
+
 @cache
 def _catalog() -> dict:
     return json.loads(Path(__file__).with_name("codes.json").read_text(encoding="utf-8"))
+
+
+def preload() -> None:
+    """Read the catalog once, in an executor thread (setup calls this first)."""
+    global _LOADED_IN_EXECUTOR
+    _catalog()
+    _LOADED_IN_EXECUTOR = True
 
 
 def normalise(raw: str | int) -> str:

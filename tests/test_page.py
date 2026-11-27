@@ -54,3 +54,18 @@ async def test_panel_registered(hass, boiler):
     assert panels[PAGE_URL_PATH].sidebar_title == "Boiler"
     assert panels[PAGE_URL_PATH].component_name == PAGE_COMPONENT
     assert panels[PAGE_URL_PATH].require_admin is True
+
+
+def test_no_module_named_like_a_home_assistant_platform():
+    # Home Assistant loads <integration>/logbook.py as a logbook platform and
+    # errors when it is not one; the decision log must live under another name.
+    assert not (ROOT / "logbook.py").exists()
+
+
+async def test_code_catalog_is_loaded_off_the_event_loop(hass, boiler):
+    # Reading codes.json in the event loop trips Home Assistant's blocking-call
+    # detector; setup loads it in the executor first.
+    from custom_components.ebus_boiler import codes
+
+    assert codes._catalog.cache_info().currsize == 1
+    assert codes._LOADED_IN_EXECUTOR is True

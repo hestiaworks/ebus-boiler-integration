@@ -1,7 +1,7 @@
 """The decision log: what changed, and why, in plain words."""
 
 from custom_components.ebus_boiler.control import Command, Resolved
-from custom_components.ebus_boiler.logbook import describe_flow_change
+from custom_components.ebus_boiler.decisions import describe_flow_change
 
 
 def test_flow_change_logged_with_reason():
@@ -38,7 +38,7 @@ def test_single_request():
 
 
 async def test_log_writes_store_and_logbook(hass):
-    from custom_components.ebus_boiler.logbook import log
+    from custom_components.ebus_boiler.decisions import log
     from custom_components.ebus_boiler.store import BoilerStore
 
     store = BoilerStore(hass)

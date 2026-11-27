@@ -12,7 +12,7 @@ from .backfill import backfill
 from .const import DOMAIN
 from .coordinator import BoilerCoordinator
 from .ebusd import EbusdClient
-from .logbook import describe_flow_change, log
+from .decisions import describe_flow_change, log
 from .page import async_register_page, async_setup_page_assets, async_unregister_page
 from .requests import Requests
 from .services import async_register_services, watch_linked_entries
@@ -31,6 +31,9 @@ class Runtime:
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    from . import codes
+
+    await hass.async_add_executor_job(codes.preload)  # never read files in the event loop
     store = BoilerStore(hass)
     await store.async_load()
     requests = Requests()
