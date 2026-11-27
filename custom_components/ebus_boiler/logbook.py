@@ -5,9 +5,9 @@ Entries go to the store (the page's log) and to Home Assistant's logbook.
 
 from __future__ import annotations
 
-import time
 
 from homeassistant.components.logbook import async_log_entry
+from homeassistant.util import dt as dt_util
 from homeassistant.core import HomeAssistant
 
 from .const import DOMAIN
@@ -39,7 +39,7 @@ def describe_flow_change(
 
 
 def log(hass: HomeAssistant, store: BoilerStore, what: str, why: str, source: str, now: float | None = None) -> None:
-    store.add_log(LogEntry(time.time() if now is None else now, what, why, source))
+    store.add_log(LogEntry(dt_util.utcnow().timestamp() if now is None else now, what, why, source))
     store.schedule_save()
     if "logbook" in hass.config.components:
         async_log_entry(hass, "Boiler", f"{what}. {why}", domain=DOMAIN)

@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-import time
+
 from collections.abc import Callable
 from dataclasses import asdict
 from typing import Any
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
 from homeassistant.const import PERCENTAGE, UnitOfPressure, UnitOfTemperature
+from homeassistant.util import dt as dt_util
 
 from .codes import lookup
 from .const import DOMAIN
@@ -62,7 +63,7 @@ class FlowRequest(BoilerEntity, SensorEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        now = time.time()
+        now = dt_util.utcnow().timestamp()
         flows = {r.source: r.flow for r in self.coordinator.resolved(now)}
         return {"requests": [
             {"source": q.source, "kind": q.kind, "label": q.label, "reason": q.reason,

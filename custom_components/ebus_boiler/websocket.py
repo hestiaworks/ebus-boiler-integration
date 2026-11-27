@@ -89,7 +89,7 @@ def _house(snapshot, live, command) -> dict:
 
 def now_payload(hass: HomeAssistant) -> dict[str, Any]:
     runtime = _runtime(hass)
-    c, now = runtime.coordinator, time.time()
+    c, now = runtime.coordinator, dt_util.utcnow().timestamp()
     s = c.snapshot
     live = runtime.requests.live(now)
     resolved = {r.source: r.flow for r in c.resolved(now)}
@@ -262,7 +262,12 @@ def ws_codes(hass, connection, msg) -> None:
 async def ws_link(hass, connection, msg) -> None:
     from .store import Link
 
+    from .const import MIN_VERSIONS
+
     runtime, domain = _runtime(hass), msg["domain"]
+    if domain not in MIN_VERSIONS:
+        connection.send_error(msg["id"], "unknown_module", f"The boiler does not link to {domain}")
+        return
     if not hass.services.has_service(domain, "link"):
         connection.send_error(msg["id"], "not_installed", f"{domain} is not installed, or too old to link")
         return

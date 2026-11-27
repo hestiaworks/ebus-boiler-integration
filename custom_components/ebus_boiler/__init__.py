@@ -45,6 +45,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         log(hass, store, what, why, "Boiler")
 
     coordinator.on_flow_change = flow_changed
+    coordinator.on_note = lambda what, why: log(hass, store, what, why, "Boiler")
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = runtime
     async_register_services(hass)
     if not hass.data.get(f"{DOMAIN}_ws"):

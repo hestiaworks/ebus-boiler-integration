@@ -20,6 +20,9 @@ class FakeEbusd:
         self.commands: list[str] = []
         self.server: asyncio.base_events.Server | None = None
         self.port = 0
+        self.delays: dict[str, float] = {}  # name -> seconds before answering a read
+        self.write_reply = "done"
+        self.close_on_write = False  # drop the connection instead of answering a write
 
     async def start(self, port: int = 0) -> int:
         self.server = await asyncio.start_server(self._client, "127.0.0.1", port)
@@ -54,13 +57,21 @@ class FakeEbusd:
             if not self.defined:
                 return "ERR: element not found"
             self.writes.append(parts[-1])
-            return "done"
+            return self.write_reply
         return "ERR: command not found"
 
     async def _client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
             while line := await reader.readline():
-                writer.write((self.answer(line.decode().strip()) + "\n\n").encode())
+                text = line.decode().strip()
+                delay = self.delays.get(text.split()[-1] if text.startswith("read") else "", 0)
+                if delay:
+                    await asyncio.sleep(delay)
+                if self.close_on_write and text.startswith("write"):
+                    break
+                writer.write((self.answer(text) + "\n\n").encode())
                 await writer.drain()
+        except ConnectionError:
+            pass  # the client gave up on this connection, as it should after a timeout
         finally:
             writer.close()

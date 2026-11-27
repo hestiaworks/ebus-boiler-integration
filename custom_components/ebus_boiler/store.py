@@ -60,6 +60,7 @@ class BoilerStore:
         self.days: dict[str, Day] = {}
         self.steps: dict[str, AdaptiveStep] = {}
         self.log: list[LogEntry] = []
+        self.day_state: dict | None = None  # today, in progress: survives a restart
 
     async def async_load(self) -> None:
         data = await self._store.async_load() or {}
@@ -72,6 +73,7 @@ class BoilerStore:
         self.days = {k: Day(**_known(Day, v)) for k, v in (data.get("days") or {}).items()}
         self.steps = {k: AdaptiveStep(**_known(AdaptiveStep, v)) for k, v in (data.get("steps") or {}).items()}
         self.log = [LogEntry(**_known(LogEntry, e)) for e in data.get("log") or []]
+        self.day_state = data.get("day_state")
 
     def _data(self) -> dict[str, Any]:
         return {
@@ -84,6 +86,7 @@ class BoilerStore:
             "days": {k: asdict(v) for k, v in sorted(self.days.items())},
             "steps": {k: asdict(v) for k, v in self.steps.items()},
             "log": [asdict(e) for e in self.log],
+            "day_state": self.day_state,
         }
 
     async def async_save(self) -> None:

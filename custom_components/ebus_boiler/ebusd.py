@@ -88,7 +88,9 @@ class EbusdClient:
         while not data.endswith(b"\n\n"):
             chunk = await asyncio.wait_for(reader.read(4096), self.timeout)
             if not chunk:
-                break
+                # Closed before the blank line that ends every reply: ebusd went away
+                # mid-answer. Not an empty reply, which this boiler's writes do get.
+                raise ConnectionError("ebusd closed the connection mid-reply")
             data += chunk
         return data.decode(errors="replace").strip()
 
@@ -104,11 +106,15 @@ class EbusdClient:
         reader, writer = await self._open()
         try:
             out = {}
-            for name in names:
+            for i, name in enumerate(names):
                 try:
                     out[name] = await self._ask(reader, writer, f"read -m {max_age} -c bai {name}")
                 except (OSError, TimeoutError) as err:
-                    out[name] = f"ERR: {err}"
+                    # A late reply would land on the next name: give up on this
+                    # connection and mark the rest unread instead.
+                    for rest in names[i:]:
+                        out[rest] = f"ERR: {err or 'timeout'}"
+                    break
             return out
         finally:
             writer.close()
@@ -120,6 +126,10 @@ class EbusdClient:
 
     async def send(self, command: Command) -> bool:
         """Define if needed, then write. True when ebusd accepted it."""
+        values = payload(command)  # raises ValueError for a non-finite flow
         await self.ensure_defined()
-        reply = await self.command(f"write -c bai SetModeOverride {payload(command)}")
+        try:
+            reply = await self.command(f"write -c bai SetModeOverride {values}")
+        except ConnectionError:
+            return False
         return not reply.startswith("ERR")

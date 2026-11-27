@@ -3,32 +3,41 @@
 from __future__ import annotations
 
 import logging
+import math
 import time
 from collections.abc import Callable
 
 import voluptuous as vol
 from awesomeversion import AwesomeVersion
 from homeassistant.config_entries import SIGNAL_CONFIG_ENTRY_CHANGED, ConfigEntry, ConfigEntryChange
+from homeassistant.util import dt as dt_util
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse, callback
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import ServiceValidationError, Unauthorized
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.dispatcher import async_dispatcher_connect, async_dispatcher_send
 from homeassistant.loader import async_get_integration
 
-from .const import DOMAIN, MIN_VERSIONS, REQUEST_KINDS, REQUEST_TTL, SIGNAL_UPDATE
+from .const import DOMAIN, FLOW_LIMITS, MIN_VERSIONS, REQUEST_KINDS, REQUEST_TTL, SIGNAL_UPDATE
 from .requests import NotLinked
 
 _LOGGER = logging.getLogger(__name__)
 _WARNED = f"{DOMAIN}_warned_unlinked"
 
+def _finite(value) -> float:
+    number = float(value)
+    if not math.isfinite(number):
+        raise vol.Invalid("must be a finite number")
+    return number
+
+
 REQUEST_SCHEMA = vol.Schema({
     vol.Required("source"): cv.string,
     vol.Required("kind"): vol.In(REQUEST_KINDS),
-    vol.Optional("flow"): vol.Coerce(float),
-    vol.Optional("rate"): vol.Coerce(float),
+    vol.Optional("flow"): vol.All(_finite, vol.Range(min=FLOW_LIMITS[0] - 10, max=FLOW_LIMITS[1])),
+    vol.Optional("rate"): vol.All(_finite, vol.Range(min=-10, max=10)),
     vol.Optional("label", default=""): cv.string,
     vol.Optional("reason", default=""): cv.string,
-    vol.Optional("ttl", default=REQUEST_TTL): vol.All(vol.Coerce(float), vol.Range(min=60, max=3600)),
+    vol.Optional("ttl", default=REQUEST_TTL): vol.All(_finite, vol.Range(min=60, max=3600)),
 })
 CANCEL_SCHEMA = vol.Schema({vol.Required("source"): cv.string})
 LINK_SCHEMA = vol.Schema({
@@ -52,7 +61,7 @@ def _runtime(hass: HomeAssistant):
 async def _request_heat(hass: HomeAssistant, call: ServiceCall) -> None:
     runtime = _runtime(hass)
     data = call.data
-    now = time.time()
+    now = dt_util.utcnow().timestamp()
     try:
         runtime.requests.upsert(
             data["source"], data["kind"], data.get("flow"), data.get("rate"), data["label"] or data["source"],
@@ -66,14 +75,15 @@ async def _request_heat(hass: HomeAssistant, call: ServiceCall) -> None:
         raise ServiceValidationError(str(err)) from err
     except ValueError as err:
         raise ServiceValidationError(str(err)) from err
-    await runtime.coordinator.async_request_changed(now)
+    # Never make the caller wait for ebusd: the send happens in its own task.
+    hass.async_create_task(runtime.coordinator.async_request_changed(now))
     async_dispatcher_send(hass, SIGNAL_UPDATE)
 
 
 async def _cancel_heat(hass: HomeAssistant, call: ServiceCall) -> None:
     runtime = _runtime(hass)
     if runtime.requests.cancel(call.data["source"]):
-        await runtime.coordinator.async_request_changed(time.time(), request_ended=True)
+        hass.async_create_task(runtime.coordinator.async_request_changed(dt_util.utcnow().timestamp(), request_ended=True))
         async_dispatcher_send(hass, SIGNAL_UPDATE)
 
 
@@ -107,7 +117,7 @@ async def _unlink(hass: HomeAssistant, call: ServiceCall) -> dict:
 async def unlink(runtime, domain: str) -> None:
     runtime.store.links.pop(domain, None)
     if runtime.requests.drop_domain(domain):
-        await runtime.coordinator.async_request_changed(time.time(), request_ended=True)
+        await runtime.coordinator.async_request_changed(dt_util.utcnow().timestamp(), request_ended=True)
     await runtime.store.async_save()
     async_dispatcher_send(runtime.coordinator.hass, SIGNAL_UPDATE)
 
@@ -129,18 +139,22 @@ def async_register_services(hass: HomeAssistant) -> None:
     if hass.services.has_service(DOMAIN, "request_heat"):
         return
 
-    def bind(handler):
+    def bind(handler, admin: bool = False):
         async def run(call: ServiceCall):
+            if admin and call.context.user_id:
+                user = await hass.auth.async_get_user(call.context.user_id)
+                if user is None or not user.is_admin:
+                    raise Unauthorized(context=call.context)
             return await handler(hass, call)
         return run
 
     hass.services.async_register(DOMAIN, "request_heat", bind(_request_heat), schema=REQUEST_SCHEMA)
     hass.services.async_register(DOMAIN, "cancel_heat", bind(_cancel_heat), schema=CANCEL_SCHEMA)
-    hass.services.async_register(DOMAIN, "link", bind(_link), schema=LINK_SCHEMA,
+    hass.services.async_register(DOMAIN, "link", bind(_link, admin=True), schema=LINK_SCHEMA,
                                  supports_response=SupportsResponse.ONLY)
-    hass.services.async_register(DOMAIN, "unlink", bind(_unlink), schema=UNLINK_SCHEMA,
+    hass.services.async_register(DOMAIN, "unlink", bind(_unlink, admin=True), schema=UNLINK_SCHEMA,
                                  supports_response=SupportsResponse.ONLY)
-    hass.services.async_register(DOMAIN, "import_history", bind(_import_history), schema=IMPORT_SCHEMA,
+    hass.services.async_register(DOMAIN, "import_history", bind(_import_history, admin=True), schema=IMPORT_SCHEMA,
                                  supports_response=SupportsResponse.OPTIONAL)
 
 
