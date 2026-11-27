@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+docs/superpowers/
+.superpowers/
+tools/brand/node_modules

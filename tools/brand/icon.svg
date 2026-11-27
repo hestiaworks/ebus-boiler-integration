@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- The slab tile: one rounded corner, as nspanel_companion's icon. -->
+  <path d="M48 0H256V256H0V48A48 48 0 0 1 48 0Z" fill="#0E1012"/>
+  <!-- A flat flame. -->
+  <path fill="#F36D21" d="M128 44 C 150 84 196 112 196 158 A 68 68 0 0 1 60 158 C 60 126 80 106 96 90 C 98 112 108 124 120 130 C 116 98 116 70 128 44 Z"/>
+  <path fill="#0E1012" d="M128 132 C 140 150 160 160 160 180 A 32 32 0 0 1 96 180 C 96 164 110 152 118 146 C 120 156 126 160 132 162 C 128 152 126 142 128 132 Z"/>
+</svg>
