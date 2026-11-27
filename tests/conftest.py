@@ -29,3 +29,14 @@ def _start_the_dns_resolvers_thread():
         yield
     finally:
         channel.cancel()
+
+
+@pytest.fixture
+async def fake_ebusd(socket_enabled):
+    """A running stand-in for ebusd's command port, on localhost."""
+    from .fake_ebusd import FakeEbusd
+
+    fake = FakeEbusd()
+    await fake.start()
+    yield fake
+    await fake.stop()
