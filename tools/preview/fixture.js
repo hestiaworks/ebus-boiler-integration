@@ -42,7 +42,7 @@
       { t: now - 5.5 * 3600, what: "Space heating off", why: "Nothing is asking for heat", source: "Boiler" },
     ],
   };
-  const codes = { status: { "S.04": { label: "Heating: burner on", explain: "Normal heating." }, "S.08": { label: "Heating: anti-cycling pause", explain: "Waiting before the burner may relight." }, "S.00": { label: "No heat needed", explain: "Idle." }, "S.07": { label: "Heating: pump overrun", explain: "Pump runs on." }, "S.14": { label: "Hot water: burner on", explain: "A hot tap." }, "S.03": { label: "Heating: igniting", explain: "Spark." } }, fault: {}, diagnostic: {} };
+  const codes0 = { status: { "S.04": { label: "Heating: burner on", explain: "Normal heating." }, "S.08": { label: "Heating: anti-cycling pause", explain: "Waiting before the burner may relight." }, "S.00": { label: "No heat needed", explain: "Idle." }, "S.07": { label: "Heating: pump overrun", explain: "Pump runs on." }, "S.14": { label: "Hot water: burner on", explain: "A hot tap." }, "S.03": { label: "Heating: igniting", explain: "Spark." } }, fault: {}, diagnostic: {} };
   const settings = { flow_low: 30, flow_high: 55, flow_unlinked: 42, hot_water: 45, heating_allowed: true, space_off_when_idle: true, restart: "resume",
     adaptive: { enabled: false, base: 40, step: 2, too_slow: 0.2, wait_min: 30, ceiling: 55, back_within: 0.3, weather_curve: false } };
   const iso = (dAgo) => { const d = new Date(Date.now() - dAgo * 86400000); return d.toISOString().slice(0, 10); };
@@ -54,6 +54,8 @@
     burns: { under_5: 0.09, "5_15": 0.34, over_15: 0.57 }, base_burns: null,
     log: data.log, counters: { ignitions: 27190, fan_hours: 801, heating_hours: 668 }, day_chart: chart, heat_split: null,
   };
+  const codes = { status: codes0.status, fault: { "F.22": { label: "Water pressure too low", explain: "Too little water in the system.", who: "you", action: "Top up to 1.0-1.4 bar." }, "F.28": { label: "Ignition failed", explain: "The burner did not light.", who: "you", action: "Check the gas tap." } },
+    diagnostic: { "d.02": { label: "Max anti-cycling pause", explain: "Longest pause before the burner may relight." }, "d.01": { label: "Pump overrun after heating", explain: "Minutes." }, "d.71": { label: "Max heating flow", explain: "30-75 °C." }, "d.88": { label: "Hot water start flow", explain: "0 = 1.5 l/min." }, "d.14": { label: "Pump mode", explain: "0 = auto." }, "d.17": { label: "Control on flow or return", explain: "0 = flow." } } };
   window.PREVIEW_ANSWERS = { "ebus_boiler/history": history };
   window.PREVIEW_HASS = {
     connection: { subscribeMessage: async (cb) => { setTimeout(() => cb(data), 0); return () => {}; } },

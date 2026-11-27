@@ -281,7 +281,7 @@ section{min-width:0}
 :host{display:block;height:100%}
 .bp{min-height:100%}
 .empty{padding:20px 16px;color:var(--muted)}
-@container page (max-width:760px){.bc-xax span.alt{display:none}}
+@container page (max-width:760px){.bc-xax span.alt{display:none}.row.ref > .grow{flex:1 1 0}}
 .hatched{background-image:repeating-linear-gradient(45deg,transparent 0 3px,rgba(255,255,255,.18) 3px 5px)}
 `;
 
@@ -419,7 +419,7 @@ class EbusBoilerPage extends HTMLElement {
     else if (act === "compare") this._set({ compare: v });
     else if (act === "ref") this._set({ ref: v });
     else if (act === "all-log") this._set({ allLog: !this._s.allLog });
-    else if (act === "control") this._ws({ type: "ebus_boiler/control", enabled: v === "on" });
+    else if (act === "control") this._ws({ type: "ebus_boiler/control", enabled: v === "on" }).then(() => this._render());
     else if (act === "restart" && this._draft) { this._draft.restart = v; this._render(); }
     else if (act === "revert") { this._draft = JSON.parse(JSON.stringify(this._settings)); this._error = null; this._render(); }
     else if (act === "save") this._save();
@@ -801,7 +801,74 @@ class EbusBoilerPage extends HTMLElement {
   }
 
   _settingsTab() {
-    return `<main><div class="empty">Settings load here.</div></main>`;
+    const d = this._draft;
+    if (!d) return `<main><div class="empty">Loading settings…</div></main>`;
+    const c = this._data?.control || { enabled: false, linked: [], state: "own_settings" };
+    const field = (key, label, unit, hint, aria) => {
+      const [a, b] = key.split(".");
+      const value = b ? d[a][b] : d[a];
+      return `<div class="field"><span class="fl">${label}</span><div class="inpu"><input class="inp" type="text" inputmode="decimal" value="${esc(value)}" data-field="${key}" aria-label="${esc(aria || label)}"><span class="small">${unit}</span></div>${hint ? `<span class="hint">${hint}</span>` : ""}</div>`;
+    };
+    const check = (key, on, label = on ? "On" : "Off") => `<label class="check"><input type="checkbox" ${on ? "checked" : ""} data-field="${key}">${label}</label>`;
+    const linkRow = (domain, name, sub) => {
+      const linked = c.linked.includes(domain);
+      return `<div class="row tall"><div class="grow"><div>${name}</div><div class="sub">${sub}</div></div>${linked
+        ? `<span class="status online">Linked</span><button class="btn sm quiet" data-act="unlink" data-v="${domain}">Unlink</button>`
+        : `<span class="status offline">Not linked</span><button class="btn sm" data-act="link" data-v="${domain}">Link</button>`}</div>`;
+    };
+    const DSET = [["d.02", "Anti-cycling pause, max"], ["d.01", "Pump overrun after heating"], ["d.71", "Max heating flow"], ["d.88", "Hot water start flow"], ["d.14", "Pump mode"], ["d.17", "Control on flow or return"]];
+    const dset = DSET.map(([code, label]) => {
+      const entry = this._codes?.diagnostic?.[code];
+      return `<div class="row ref"><span class="code">${code}</span><div class="grow codeline">${label}${entry ? this._info("d-" + code, code + " · " + entry.label, entry.explain) : ""}</div><div class="val">—</div></div>`;
+    }).join("");
+    const REF = { status: ["Status", "What the boiler is doing. S.1x are hot water on this combi."], fault: ["Faults", "Faults stop the burner until reset."], diagnostic: ["Settings & counters", "Values the boiler reports; only read here."] };
+    const PHASE = { idle: "Idle", heating: "Heating", hot_water: "Hot water", waiting: "Waiting", protection: "Protection", service: "Service" };
+    const list = Object.entries(this._codes?.[this._s.ref] || {}).map(([code, e], i) => {
+      const tag = this._s.ref === "status" ? [PHASE[e.phase] || "", "small tag"] : this._s.ref === "fault" ? [e.who === "you" ? "You" : "Technician", e.who === "you" ? "status sev waiting" : "status sev offline"] : ["", "small tag"];
+      const explain = this._s.ref === "fault" ? e.explain + " First step: " + e.action : e.explain;
+      return `<div class="row ref"><span class="code">${code}</span><div class="grow">${esc(e.label)}</div><span class="${tag[1]}">${tag[0]}</span>${this._info("ref-" + code, code + " · " + e.label, explain, true)}</div>`;
+    }).join("");
+    const adaptive = d.adaptive;
+    return `<main>
+      <section><div class="sl">Control</div><div class="band">
+        <div class="row tall"><div class="grow"><div>Control the boiler from Home Assistant</div><div class="sub">Sends the setpoint every 60 s. When off, or when Home Assistant stops, the boiler returns to its own settings within about 15 minutes. This switch acts at once; it is not part of Save.</div></div>
+          <label class="check"><input type="checkbox" ${c.enabled ? "checked" : ""} data-act="control" data-v="${c.enabled ? "off" : "on"}">${c.enabled ? "On" : "Off"}</label></div>
+        <div class="row tall"><div class="grow"><div>After a power cut or restart</div><div class="sub">Applies when Home Assistant starts, for example after a power cut. "Resume" keeps control on if it was on before, so you no longer re-enable it by hand. After an ebusd or adapter blip, control stays as it was. The boiler is never left without a setpoint: until the first command, it runs on its own settings.</div></div>
+          <div class="seg" role="group" aria-label="After a power cut or restart">${Object.entries(RESTART).map(([v, l]) => `<button class="${d.restart === v ? "on" : ""}" data-act="restart" data-v="${v}">${l}</button>`).join("")}</div></div>
+        <div class="row tall"><div class="grow"><div>Turn space heating off when nothing asks for heat</div><div class="sub">The boiler then only makes hot water. Towel rails stay cold until a room calls. Only while a module is linked: with nothing linked the fixed flow below is always sent.</div></div>${check("space_off_when_idle", d.space_off_when_idle)}</div>
+        <div class="form">
+          ${field("flow_low", "Lowest flow temperature", "°C", "Never sent lower, even if every request is lower.")}
+          ${field("flow_high", "Highest flow temperature", "°C", "The boiler itself stops at 75 °C (d.71).")}
+          ${field("flow_unlinked", "Flow temperature when no module is linked", "°C", "", "Default flow temperature")}
+          ${field("hot_water", "Hot water", "°C", "35–55 °C, the boiler's range.", "Hot water temperature")}
+        </div></div></section>
+      <section><div class="sl">Adaptive flow <span class="est">— off by default</span></div><div class="band">
+        <div class="row tall"><div class="grow"><div>Raise a radiator request when a room heats too slowly</div><div class="sub">Each radiator room starts at the base flow and adds a step while it warms slower than the threshold. The boiler still takes the highest request. Steps come back down once the room is close to target.</div></div>${check("adaptive.enabled", adaptive.enabled)}</div>
+        <div class="form${adaptive.enabled ? "" : " dim"}">
+          ${field("adaptive.base", "Base flow", "°C", "Where every radiator request starts.")}
+          ${field("adaptive.step", "Step", "°C", "Added each time the room is too slow.")}
+          ${field("adaptive.too_slow", "Too slow below", "°C/h over 45 min", "Heating rate measured by Room Thermostat.")}
+          ${field("adaptive.wait_min", "Wait between steps", "min", "Gives the radiators time to respond.")}
+          ${field("adaptive.ceiling", "Ceiling", "°C", "Never raised above this.")}
+          ${field("adaptive.back_within", "Step back down within", "°C of target", "One step down per wait period.")}
+        </div>
+        <div class="row tall"><div class="grow"><div>Start from a weather curve</div><div class="sub">Optional. Picks the base flow from the outdoor average instead of a fixed 40 °C: 40 °C at +10 °C outside, rising to 50 °C at −10 °C.</div></div>${check("adaptive.weather_curve", adaptive.weather_curve)}</div>
+      </div></section>
+      <section><div class="sl">Linked modules</div><div class="band">
+        ${linkRow("room_thermostat", "Room Thermostat", "Rooms send heat requests to this boiler.")}
+        ${linkRow("underfloor_heating", "Underfloor heating", "Shows the manifold here and sets the lowest flow while a floor loop is open.")}
+      </div></section>
+      <section><div class="sl">Boiler settings <span class="est">— set on the boiler</span></div><div class="band">${dset}
+        <div class="row tall"><div class="grow small">This boiler does not report these settings over eBUS, so they cannot be shown here. Read or change them on the boiler: menu, then code 96. This module never writes them.</div></div></div></section>
+      <section><div class="sl">Code reference <span class="est">— from the Protherm manual, in plain English</span></div>
+        <div class="toolbar" style="margin-bottom:12px"><div class="seg" role="group" aria-label="Code type">${Object.entries(REF).map(([k, [l]]) =>
+          `<button class="${this._s.ref === k ? "on" : ""}" data-act="ref" data-v="${k}">${l} · ${Object.keys(this._codes?.[k] || {}).length}</button>`).join("")}</div><span class="small">${REF[this._s.ref][1]}</span></div>
+        <div class="band">${list}</div></section>
+      <section><div class="sl">Connection</div><div class="band">
+        <div class="row"><div class="grow small">Control message</div><span class="id">SetModeOverride · b510 00</span></div>
+        <div class="row"><div class="grow small">Status</div><span class="${CONTROL[c.state][1]}">${c.state === "falling_back" ? "Not answering" : "Connected"}</span></div>
+      </div></section>
+      </main>`;
   }
 }
 
