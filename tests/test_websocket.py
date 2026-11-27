@@ -27,7 +27,7 @@ async def test_subscribe_sends_now_and_updates(hass, boiler, fake_ebusd, hass_ws
     await client.send_json({"id": 1, "type": "ebus_boiler/subscribe"})
     assert (await client.receive_json())["success"]
     first = (await client.receive_json())["event"]
-    assert set(first) >= {"now", "control", "requests", "diagnostics", "house", "ufh", "rooms", "chart"}
+    assert set(first) >= {"now", "control", "requests", "diagnostics", "house", "ufh", "rooms", "chart", "log"}
     assert first["control"]["state"] in ("controlled", "own_settings", "falling_back")
     assert first["ufh"] is None  # underfloor heating not linked
     fake_ebusd.values["Statenumber"] = "4"

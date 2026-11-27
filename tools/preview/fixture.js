@@ -1,0 +1,52 @@
+// A stand-in Home Assistant for the preview: the websocket answers the page
+// would get from a heating evening like the canvas mock. Only as true as the
+// last person to update it.
+(() => {
+  const now = Date.now() / 1000;
+  const chart = [];
+  for (let m = 24 * 60; m >= 0; m--) {
+    const t = now - m * 60;
+    const cyc = m % 75;
+    let status = "S.00", mod = 0, flow = 34 - (cyc - 30) * 0.05, ret = 30;
+    if (cyc < 18) { status = cyc < 1 ? "S.03" : "S.04"; mod = 32 + (cyc % 5); flow = 36 + cyc * 0.45; ret = 31 + cyc * 0.25; }
+    else if (cyc < 20) { status = "S.07"; flow = 43; ret = 35; }
+    else if (cyc < 33) { status = "S.08"; flow = 41 - (cyc - 20) * 0.3; ret = 34; }
+    if (m % 240 > 228 && m % 240 < 232) { status = "S.14"; mod = 70; }
+    chart.push({ t, flow, ret, set: 42, mod, status, phase: status === "S.14" ? "hot_water" : "heating" });
+  }
+  const data = {
+    now: {
+      status: { code: "S.04", label: "Heating: burner on", phase: "heating", explain: "Normal heating. The flame is on and hot water is going to the radiators and floor." },
+      fault: null, flame: true, modulation: 38, flow: 41.2, return: 34.8, pressure: 1.6, pump: 62, pump_state: "on",
+      flow_target: 42, anti_cycling_left: 0, starts_today: { heating: 11, hot_water: 17, unclassified: 2 }, stale: [],
+    },
+    control: { state: "controlled", enabled: true, restart: "resume", heating_allowed: true, last_sent_at: now - 12,
+               last_ok_at: now - 12, flow_sent: 42, space_heating_off: false, linked: ["room_thermostat"] },
+    requests: [
+      { source: "room_thermostat.bathroom_floor", kind: "floor", label: "Bathroom floor", reason: "Room Thermostat · keep the floor warm", flow: null, expires_in: 480, winner: false },
+      { source: "room_thermostat.bedroom", kind: "radiator", label: "Bedroom", reason: "Room Thermostat · radiators, 0.6 °C below target", flow: 42, expires_in: 420, winner: true },
+    ],
+    diagnostics: [
+      { key: "flow_gap", severity: "warning", title: "Flow gap above 5 °C for 20 min", detail: "The boiler is delivering 5.4 °C less than asked. Normal in a cold-morning warm-up; becomes Critical if it lasts over 60 min." },
+      { key: "hot_water_share", severity: "info", title: "Hot water burns are 61 % of starts today", detail: "17 of 28 starts were hot taps (S.14). They are not short cycling and are left out of the heating statistics." },
+    ],
+    house: { title: "Heating", pill: "Heating", detail: "Bathroom floor and Bedroom are asking for heat; 42 °C is sent." },
+    ufh: null,
+    rooms: [
+      { name: "Bathroom floor", source: "floor", temperature: 23.4, target: 22, action: "idle" },
+      { name: "Bedroom", source: "radiators", temperature: 19.9, target: 20.5, action: "heating" },
+    ],
+    chart,
+    log: [
+      { t: now - 3 * 3600, what: "Flow sent 40 → 42 °C", why: "Bedroom asked 42 °C; Bathroom floor wants heat. Highest wins", source: "Boiler" },
+      { t: now - 5.5 * 3600, what: "Space heating off", why: "Nothing is asking for heat", source: "Boiler" },
+    ],
+  };
+  const codes = { status: { "S.04": { label: "Heating: burner on", explain: "Normal heating." }, "S.08": { label: "Heating: anti-cycling pause", explain: "Waiting before the burner may relight." }, "S.00": { label: "No heat needed", explain: "Idle." }, "S.07": { label: "Heating: pump overrun", explain: "Pump runs on." }, "S.14": { label: "Hot water: burner on", explain: "A hot tap." }, "S.03": { label: "Heating: igniting", explain: "Spark." } }, fault: {}, diagnostic: {} };
+  const settings = { flow_low: 30, flow_high: 55, flow_unlinked: 42, hot_water: 45, heating_allowed: true, space_off_when_idle: true, restart: "resume",
+    adaptive: { enabled: false, base: 40, step: 2, too_slow: 0.2, wait_min: 30, ceiling: 55, back_within: 0.3, weather_curve: false } };
+  window.PREVIEW_HASS = {
+    connection: { subscribeMessage: async (cb) => { setTimeout(() => cb(data), 0); return () => {}; } },
+    callWS: async (msg) => (msg.type === "ebus_boiler/codes" ? codes : msg.type === "ebus_boiler/settings/get" ? settings : window.PREVIEW_ANSWERS?.[msg.type] ?? {}),
+  };
+})();

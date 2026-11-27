@@ -116,6 +116,7 @@ def now_payload(hass: HomeAssistant) -> dict[str, Any]:
         "ufh": None,  # Underfloor heating does not exist yet; its plan fills this in.
         "rooms": _rooms(hass, runtime, live),
         "chart": list(c.chart),
+        "log": [asdict(e) for e in runtime.store.log if e.t >= now - 86400],
     }
 
 

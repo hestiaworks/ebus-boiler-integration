@@ -13,6 +13,7 @@ from .const import DOMAIN
 from .coordinator import BoilerCoordinator
 from .ebusd import EbusdClient
 from .logbook import describe_flow_change, log
+from .page import async_register_page, async_setup_page_assets, async_unregister_page
 from .requests import Requests
 from .services import async_register_services, watch_linked_entries
 from .store import BoilerStore
@@ -48,7 +49,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     async_register_services(hass)
     if not hass.data.get(f"{DOMAIN}_ws"):
         async_register_websocket(hass)
+        await async_setup_page_assets(hass)
         hass.data[f"{DOMAIN}_ws"] = True
+    async_register_page(hass)
     entry.async_on_unload(watch_linked_entries(hass, runtime))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_create_task(hass, coordinator.async_start())
@@ -64,6 +67,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if ok:
         hass.data[DOMAIN].pop(entry.entry_id)
+        async_unregister_page(hass)
     return ok
 
 

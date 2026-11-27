@@ -1,0 +1,727 @@
+/**
+ * Boiler — the page.
+ *
+ * One file, one shadow root, no build step, ported from the canvas design
+ * "Boiler Module" (the source of truth for layout and wording). It reads
+ * everything over the ebus_boiler/* websocket commands.
+ *
+ * Two rules of the stylesheet, kept from room_thermostat because breaking
+ * either wrecks the look and neither is obvious:
+ *   1. A border is ALWAYS var(--line), never var(--accent).
+ *   2. Accent as text is var(--accent-ink), never var(--accent).
+ * The phone layout uses container queries on .bp, exactly as the canvas does.
+ */
+
+const FONT_FACES = `
+@font-face { font-family:Barlow; font-style:normal; font-weight:400; font-display:swap;
+  src:url('/ebus_boiler/frontend/fonts/barlow-400.woff2') format('woff2'); }
+@font-face { font-family:Barlow; font-style:normal; font-weight:500; font-display:swap;
+  src:url('/ebus_boiler/frontend/fonts/barlow-500.woff2') format('woff2'); }
+@font-face { font-family:Barlow; font-style:normal; font-weight:600; font-display:swap;
+  src:url('/ebus_boiler/frontend/fonts/barlow-600.woff2') format('woff2'); }
+@font-face { font-family:Barlow; font-style:normal; font-weight:700; font-display:swap;
+  src:url('/ebus_boiler/frontend/fonts/barlow-700.woff2') format('woff2'); }
+@font-face { font-family:'Roboto Mono'; font-style:normal; font-weight:400 500; font-display:swap;
+  src:url('/ebus_boiler/frontend/fonts/roboto-mono-latin.woff2') format('woff2'); }`;
+
+// @font-face inside a shadow root is ignored by Chromium, so the faces go in the document.
+const installFonts = () => {
+  const id = "ebus-boiler-fonts";
+  if (document.getElementById(id)) return;
+  const style = document.createElement("style");
+  style.id = id;
+  style.textContent = FONT_FACES;
+  document.head.appendChild(style);
+};
+
+const STYLES = `
+.bp{--canvas:#0E1012;--surface:#171B1F;--raised:#242B33;--wash:#33200F;--ink:#F2F5F7;--muted:#949CA3;--disabled:#4A5158;--line:#2F373E;--accent:#F36D21;--accent-ink:#FF9455;--on-accent:#0E1012;--danger:#D24A3F;--ok:#34C759;--ok-wash:#12301E;--pending:#FF9500;--c-flow:#F36D21;--c-return:#5B9BEF;--c-set:#F2F5F7;--c-flame:#FF9500;--c-base:#3A434C;--c-hw:#B08CF0;--danger-wash:#3A1714;--c-fsup:#E0B84A;--c-fret:#4FB3A0;
+min-height:100%;background:var(--canvas);color:var(--ink);font:400 14px/1.5 Barlow,system-ui,sans-serif;font-variant-numeric:tabular-nums}
+.bp.light{--canvas:#EFF1EE;--surface:#FFFFFF;--raised:#E4E7E2;--wash:#FFE4D4;--ink:#14171A;--muted:#636A65;--disabled:#A8ADA6;--line:#C7CCC6;--accent-ink:#C9560F;--on-accent:#FFFFFF;--danger:#C0392B;--ok:#147A4D;--ok-wash:#DFF7EB;--c-return:#2E6FE0;--c-set:#14171A;--c-flame:#D97A00;--c-base:#C9CEC8;--c-hw:#7A4FD0;--danger-wash:#FBE3E0;--c-fsup:#A8780A;--c-fret:#1F8A75}
+.bp *,.bp *::before,.bp *::after{box-sizing:border-box}
+.bp{container:page / inline-size}
+.bp button,.bp input,.bp select{font-family:Barlow,system-ui,sans-serif;font-variant-numeric:tabular-nums}
+.appbar{min-height:56px;display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:0 32px;border-bottom:1px solid var(--line)}
+.mark{width:8px;height:8px;background:var(--accent);flex:none}
+.appname{font:700 15px/1 Barlow}
+.spacer{flex:1}
+.id{font:500 12px/1.4 'Roboto Mono',monospace;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tabs{height:44px;display:flex;padding:0 32px;border-bottom:1px solid var(--line);overflow-x:auto}
+.tabs button{height:100%;border:0;border-radius:0;background:transparent;color:var(--muted);padding:0 16px;font:600 14px/1 Barlow;cursor:pointer}
+.tabs button:hover{color:var(--ink)}
+.tabs button.active{color:var(--ink);box-shadow:inset 0 -2px 0 var(--accent)}
+.btn{height:36px;padding:0 16px;display:inline-flex;align-items:center;gap:8px;border:1px solid var(--line);border-radius:2px;background:var(--raised);color:var(--ink);font:600 14px/1 Barlow;cursor:pointer;white-space:nowrap}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.btn.quiet{background:transparent;border-color:transparent;color:var(--muted)}
+.btn.sm{height:28px;padding:0 12px;font-size:13px}
+.btn:focus-visible,.tabs button:focus-visible,.seg button:focus-visible,.bp input:focus-visible,.bp select:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+main{max-width:1180px;margin:0 auto;padding:32px;display:flex;flex-direction:column;gap:32px}
+section{min-width:0}
+.sl{font:600 11px/1 Barlow;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);margin-bottom:12px;height:14px;display:flex;align-items:center;gap:10px;white-space:nowrap;overflow:hidden}
+.sl .est{letter-spacing:0;text-transform:none;font-weight:400;font-size:12px;overflow:hidden;text-overflow:ellipsis}
+.band{border:1px solid var(--line);background:var(--surface)}
+.band > * + *{border-top:1px solid var(--line)}
+.band > .legend,.band > .chartnote{border-top:0}
+.row{min-height:44px;display:flex;align-items:center;gap:12px;padding:8px 20px}
+.row.tall{min-height:60px;padding:12px 20px}
+.row.tall .grow{display:flex;flex-direction:column;gap:4px}
+.row > .val{flex:none;text-align:right}
+.row .grow{flex:1;min-width:0}
+.row .sub{font:400 13px/1.4 Barlow;color:var(--muted)}
+.row.selected{background:var(--wash);box-shadow:inset 3px 0 0 var(--accent)}
+.status{flex:none;padding:5px 10px;border-radius:999px;font:600 11px/1 Barlow;letter-spacing:.12em;text-transform:uppercase}
+.status.online{background:var(--ok-wash);color:var(--ok)}
+.status.waiting{background:var(--wash);color:var(--pending)}
+.status.offline{background:var(--raised);color:var(--muted)}
+.grid{display:grid;gap:1px;background:var(--line);border:1px solid var(--line)}
+.g4{grid-template-columns:repeat(4,minmax(0,1fr))}
+.g5{grid-template-columns:repeat(5,minmax(0,1fr))}
+.g2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.cell{background:var(--surface);padding:16px 20px;display:flex;flex-direction:column;gap:6px;min-width:0}
+.lbl{font:600 11px/1 Barlow;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+.big{font:700 30px/1.1 Barlow}
+.read{font:700 20px/1.2 Barlow}
+.unit{font:600 15px/1 Barlow;color:var(--muted);margin-left:2px}
+.small{font:400 13px/1.45 Barlow;color:var(--muted)}
+.meter{height:6px;background:var(--raised);position:relative;margin-top:4px}
+.meter > div{position:absolute;inset:0 auto 0 0;background:var(--accent)}
+.split{display:flex;flex-wrap:wrap;align-items:stretch;gap:24px}
+.split > *{flex:1 1 420px;min-width:0;display:flex;flex-direction:column}
+.split > * > .band,.split > * > .grid,.split > * > .notlinked{flex:1}
+.rq{display:grid;grid-template-columns:minmax(0,1fr) 64px 56px;align-items:center;gap:16px}
+.rq .read{font-size:17px;text-align:right}
+.rq .small{text-align:right}
+.rrow{display:grid;grid-template-columns:minmax(0,1fr) 52px 64px 104px;align-items:center;gap:12px}
+.rrow .name{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rrow .t{text-align:right}
+.rrow .status{justify-self:end;min-width:96px;text-align:center}
+.chart{padding:16px 20px 12px}
+.plot{position:relative;height:180px;margin-left:34px}
+.plot svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.ylab{position:absolute;left:-34px;width:28px;text-align:right;font:400 11px/1 Barlow;color:var(--muted);transform:translateY(-50%)}
+.xax{display:flex;justify-content:space-between;margin:8px 0 0 34px;font:400 11px/1 Barlow;color:var(--muted)}
+.mod{position:relative;height:48px;margin:10px 0 0 34px;background:var(--raised)}
+.mod svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.mod .ylab{font-size:10px}
+.mod .minlab{position:absolute;right:4px;top:0;transform:translateY(-110%);font:400 11px/1 Barlow;color:var(--muted);white-space:nowrap}
+.lg{display:inline-flex;align-items:center;gap:6px;background:none;border:1px solid var(--line);border-radius:2px;padding:4px 8px;color:var(--muted);font:400 12px/1 Barlow;cursor:pointer}
+.lg-hint{align-self:center}
+.lg.off{opacity:.55;text-decoration:line-through}
+.lg:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.chartnote{padding:0 20px 14px}
+.flame{display:flex;height:10px;margin:10px 0 0 34px;background:var(--raised)}
+.flame > div{flex:1}
+.flame > div.on{background:var(--c-flame)}
+.legend{display:flex;flex-wrap:wrap;gap:16px;padding:0 20px 14px;font:400 12px/1 Barlow;color:var(--muted)}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.sw{width:14px;height:3px;display:inline-block}
+.sw.box{height:10px;width:10px}
+.loops{display:flex;gap:4px}
+.loops > div{width:22px;height:22px;display:flex;align-items:center;justify-content:center;font:500 11px/1 'Roboto Mono',monospace;background:var(--raised);color:var(--muted)}
+.loops > div.open{background:var(--c-return);color:#0E1012}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:2px;overflow:hidden}
+.seg button{height:32px;border:0;border-right:1px solid var(--line);background:var(--surface);color:var(--muted);padding:0 14px;font:600 13px/1 Barlow;cursor:pointer}
+.seg button:last-child{border-right:0}
+.seg button.on{background:var(--accent);color:var(--on-accent)}
+.toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:12px}
+.dd{position:relative;display:inline-block}
+.dd-btn{height:36px;padding:0 32px 0 12px;background:var(--canvas);border:1px solid var(--line);border-radius:2px;font:500 14px/1 Barlow,sans-serif;color:var(--ink);position:relative;white-space:nowrap;cursor:pointer;text-align:left}
+.dd-btn::after{content:'▾';position:absolute;right:12px;top:50%;transform:translateY(-50%);color:var(--muted)}
+.dd.open .dd-btn,.dd-btn:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.dd.disabled .dd-btn{opacity:.45;cursor:default}
+.dd-scrim{position:fixed;inset:0;z-index:19}
+.dd-menu{position:absolute;top:calc(100% + 4px);left:0;min-width:100%;z-index:20;background:var(--raised);border:1px solid var(--line);border-radius:2px;padding:4px 0;box-shadow:0 8px 24px rgba(0,0,0,.35)}
+.bp.light .dd-menu{box-shadow:0 8px 24px rgba(0,0,0,.12)}
+.dd-opt{display:flex;align-items:center;gap:12px;height:36px;padding:0 16px 0 36px;position:relative;color:var(--ink);white-space:nowrap;cursor:pointer}
+.dd-opt:hover{background:var(--surface)}
+.dd-opt.on{background:var(--wash);box-shadow:inset 3px 0 0 var(--accent)}
+.dd-opt.on::before{content:'✓';position:absolute;left:14px;color:var(--accent-ink)}
+.dd-opt .meta{margin-left:auto;color:var(--muted);font:500 12px/1 'Roboto Mono',monospace}
+.check{display:inline-flex;align-items:center;gap:8px;font:400 13px/1 Barlow;color:var(--ink);cursor:pointer}
+.check input{width:16px;height:16px;accent-color:#F36D21;margin:0}
+.delta{font:600 12px/1 Barlow}
+.delta.good{color:var(--ok)}
+.delta.bad{color:var(--danger)}
+.bars{display:flex;align-items:flex-end;gap:10px;height:160px;margin-left:34px;position:relative}
+.bars .day{flex:1;display:flex;align-items:flex-end;justify-content:center;gap:3px;height:100%}
+.bars .b{width:40%;max-width:22px}
+.bars .b.cur{background:var(--accent)}
+.bars .b.base{background:var(--c-base)}
+.days{display:flex;gap:10px;margin:8px 0 0 34px;font:400 11px/1 Barlow;color:var(--muted)}
+.days > div{flex:1;text-align:center}
+.hrow{display:grid;grid-template-columns:110px minmax(0,1fr) 64px;align-items:center;gap:12px;padding:8px 20px}
+.burns{padding:12px 0}
+.burns .note{padding:8px 20px 4px}
+.htrack{display:flex;flex-direction:column;gap:3px}
+.htrack > div{height:10px}
+.stack{display:flex;flex-direction:column-reverse;width:46%;max-width:28px}
+.form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;padding:20px}
+.field{display:flex;flex-direction:column;gap:6px;min-width:0}
+.field .fl{font:600 12px/1 Barlow;color:var(--muted)}
+.field .hint{font:400 12px/1.5 Barlow;color:var(--muted)}
+.inp{height:36px;padding:0 10px;border:1px solid var(--line);border-radius:2px;background:var(--canvas);color:var(--ink);font:400 14px/1 Barlow;width:100%}
+.inpu{display:flex;align-items:center;gap:8px}
+.inpu .inp{width:96px}
+.notlinked{display:flex;align-items:center;gap:12px;padding:14px 20px;border:1px dashed var(--line);color:var(--muted);font:400 13px/1.4 Barlow}
+/* Info helper: a 20 px "i" after any code or term; tap opens an explanation. Shared spec across Boiler, UFH and Room Thermostat. */
+.info-wrap{position:relative;display:inline-flex;align-items:center;vertical-align:middle;margin-left:6px;flex:none}
+.info{position:relative;width:20px;height:20px;padding:0;border:1px solid var(--line);border-radius:50%;background:transparent;color:var(--muted);font:600 12px/1 Barlow,sans-serif;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex:none}
+.info::before{content:'';position:absolute;inset:-12px}
+.info:hover{color:var(--ink);border-color:var(--muted)}
+.info:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.info-pop{position:absolute;top:calc(100% + 8px);left:-8px;z-index:20;width:max-content;max-width:min(300px,calc(100vw - 32px));background:var(--raised);border:1px solid var(--line);border-radius:2px;padding:12px 14px;box-shadow:0 8px 24px rgba(0,0,0,.35);font:400 13px/1.45 Barlow,sans-serif;color:var(--ink);letter-spacing:0;text-transform:none;white-space:normal;text-align:left}
+.bp.light .info-pop{box-shadow:0 8px 24px rgba(0,0,0,.12)}
+.info-pop.r{left:auto;right:-8px}
+.info-pop b{display:block;font:600 14px/1.3 Barlow,sans-serif;margin-bottom:4px}
+.codeline{display:flex;align-items:center}
+.code{flex:none;font:500 13px/1 'Roboto Mono',monospace;color:var(--ink)}
+.status.critical{background:var(--danger-wash);color:var(--danger)}
+.status.sev{min-width:84px;text-align:center}
+.fault{border:1px solid var(--line);background:var(--surface);box-shadow:inset 3px 0 0 var(--danger);padding:16px 20px;display:flex;flex-direction:column;gap:10px}
+.fhead{display:flex;flex-wrap:wrap;align-items:center;gap:12px}
+.frow{display:grid;grid-template-columns:96px minmax(0,1fr);gap:12px;align-items:baseline}
+.pause{color:var(--pending);display:flex;align-items:center}
+.kpinote{margin-top:10px}
+.log{align-items:flex-start}
+.log .time{flex:none;width:44px;padding-top:2px;font:500 13px/1.4 'Roboto Mono',monospace;color:var(--muted)}
+.log .src{flex:none;width:120px;text-align:right;padding-top:2px}
+.ctr{display:grid;grid-template-columns:minmax(0,1fr) 96px 96px;gap:12px}
+.ctr .v{text-align:right}
+.ctr .nm{display:flex;align-items:center;min-width:0}
+.ref .code{width:44px}
+.ref .tag{flex:none;width:96px;text-align:right}
+.dim{opacity:.5;pointer-events:none}
+@container page (max-width:760px){
+ .appbar,.tabs{padding-left:16px;padding-right:16px}
+ main{padding:20px 16px;gap:24px}
+ .row,.row.tall{padding-left:16px;padding-right:16px}
+ .rrow{grid-template-columns:minmax(0,1fr) 44px 52px 88px;gap:8px}
+ .rrow .status{min-width:84px}
+ .rq{gap:12px}
+ .split{gap:24px}
+ .split > *{flex-basis:100%}
+ .toolbar .spacer{flex-basis:100%;height:0}
+ .g4,.g5{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .g5 > :last-child:nth-child(odd){grid-column:span 2}
+ .form{grid-template-columns:minmax(0,1fr)}
+ .cell{padding:14px 16px}
+ .big{font-size:26px}
+ .hrow{grid-template-columns:76px minmax(0,1fr) 56px;padding:8px 16px}
+ .burns .note{padding:8px 16px 4px}
+ .chart{padding:14px 16px 10px}
+ .hide-sm{display:none}
+ .fault{padding:14px 16px}
+ .frow{grid-template-columns:minmax(0,1fr)}
+ .ctr{grid-template-columns:minmax(0,1fr) 72px 72px}
+ .log .src{display:none}
+ .ref .tag{width:auto}
+}
+
+.bc{--gl:34px;--gr:84px;padding:16px 20px 12px}
+.bc-top{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin-bottom:10px}
+.bc-top .small{flex:1 1 260px;min-width:0}
+.bc-read{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;min-height:40px;padding:8px 12px;background:var(--canvas);border:1px solid var(--line);margin-bottom:14px;font:400 13px/1.3 Barlow}
+.bc-t{font:500 13px/1 'Roboto Mono',monospace;color:var(--ink)}
+.bc-lbl{color:var(--ink)}
+.bc-v{display:inline-flex;align-items:center;gap:6px;color:var(--muted);white-space:nowrap}
+.bc-v b{color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums}
+.bc-stack{position:relative}
+.bc-pt{font:600 10px/1 Barlow;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);margin:0 0 6px var(--gl)}
+.bc-p{position:relative;margin:0 var(--gr) 16px var(--gl)}
+.bc-p svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.bc-rl{position:absolute;left:calc(100% + 8px);transform:translateY(-50%);font:600 11px/1 Barlow;white-space:nowrap;font-variant-numeric:tabular-nums}
+.bc-ref{position:absolute;left:6px;transform:translateY(-130%);font:400 10px/1 Barlow;color:var(--muted);white-space:nowrap;pointer-events:none}
+.bc-pl{position:absolute;top:3px;font:400 10px/1 Barlow;color:var(--muted);white-space:nowrap;pointer-events:none}
+.bc-note{margin:-10px var(--gr) 16px var(--gl)}
+.bc-x{position:absolute;top:0;bottom:0;width:0;border-left:1px dashed var(--ink);opacity:.6;pointer-events:none;z-index:2}
+.bc-snap{position:absolute;top:0;bottom:0;left:var(--gl);right:var(--gr);display:flex;z-index:3}
+.bc-snap button{flex:1;min-width:0;border:0;background:transparent;padding:0;cursor:crosshair}
+.bc-snap button:hover{background:rgba(127,127,127,.08)}
+.bc-snap button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.bc-ev{position:relative;height:28px;margin:0 var(--gr) 0 var(--gl);border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.evw{position:absolute;top:50%;width:12px;height:12px;margin:-6px 0 0 -6px;display:block}
+.evm{display:block;width:12px;height:12px;padding:0;border:2px solid var(--surface);transform:rotate(45deg);cursor:pointer;position:relative}
+.evm::before{content:'';position:absolute;inset:-12px}
+.evm:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.evm.k-flow{background:var(--c-flow)}
+.evm.k-loop{background:var(--c-fret)}
+.evm.k-hw{background:var(--c-hw)}
+.evw .info-pop{top:calc(100% + 10px)}
+.bc-xax{position:relative;height:14px;margin:8px var(--gr) 0 var(--gl);font:400 11px/1 Barlow;color:var(--muted)}
+.bc-xax span{position:absolute;top:0;white-space:nowrap}
+.sw.dash{background:none;border-top:2px dashed var(--c-set);height:0}
+.sw.tint{background:var(--muted);opacity:.35}
+.sw.dia{width:9px;height:9px;transform:rotate(45deg)}
+@container page (max-width:760px){
+ .bc{--gr:62px;padding:14px 12px 10px}
+ .bc-rl{font-size:10px}
+ .bc-xax span.m{display:none}
+}
+
+/* ===== phone patterns (shared by all modules) ===== */
+@container page (max-width:760px){
+ .sl{height:auto;min-height:14px;white-space:normal;flex-wrap:wrap;row-gap:4px}
+ .sl .est{line-height:1.4}
+ .status{white-space:nowrap}
+ .appbar{flex-wrap:nowrap;gap:8px}
+ .appname{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+ .appbar .btn{flex:none}
+ .row{flex-wrap:wrap}
+ .row > .grow{flex:1 1 220px}
+ .row.tall:has(> .status.sev){display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:12px;row-gap:6px;align-items:center}
+ .row.tall:has(> .status.sev) > .status.sev{grid-column:1;grid-row:1;justify-self:start;min-width:0}
+ .row.tall:has(> .status.sev) > .grow{grid-column:1 / -1;grid-row:2}
+ .row.tall:has(> .status.sev) > :not(.status):not(.grow){grid-column:2;grid-row:1;justify-self:end}
+
+ .rrow{grid-template-columns:auto auto minmax(0,1fr);row-gap:6px}
+ .rrow .name{grid-column:1 / -1;white-space:normal}
+ .rrow .status{min-width:0}
+}
+
+:host{display:block;height:100%}
+.bp{min-height:100%}
+.empty{padding:20px 16px;color:var(--muted)}
+.hatched{background-image:repeating-linear-gradient(45deg,transparent 0 3px,rgba(255,255,255,.18) 3px 5px)}
+`;
+
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const f1 = (v) => (v == null ? "—" : Number(v).toFixed(1));
+const hhmm = (t) => {
+  const d = new Date(t * 1000);
+  return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+};
+const ago = (t) => {
+  if (t == null) return "never";
+  const s = Math.max(0, Math.round(Date.now() / 1000 - t));
+  return s < 90 ? s + " s ago" : Math.round(s / 60) + " min ago";
+};
+const BURNING = { "S.04": "h", "S.46": "h", "S.58": "h", "S.14": "w", "S.24": "w" };
+const RESTART = { resume: "Resume", always_on: "Always on", always_off: "Always off" };
+const RESTART_TEXT = { resume: "resumes last state", always_on: "always on", always_off: "always off" };
+const SEV = { critical: ["status sev critical", "Critical"], warning: ["status sev waiting", "Warning"], info: ["status sev offline", "Info"] };
+const HOUSE_PILL = { Heating: "status waiting", "Hot water": "status waiting", Waiting: "status offline", Idle: "status offline", Fault: "status critical" };
+const CONTROL = {
+  controlled: ["Controlled", "status online", "Controlled by Home Assistant", "Setpoint sent every 60 s. The boiler follows it."],
+  own_settings: ["Own settings", "status offline", "Boiler's own settings", "Control is off. The boiler runs on its own buttons."],
+  falling_back: ["Falling back", "status waiting", "No command for a while", "ebusd is not answering. The boiler returns to its own settings about 15 min after the last command."],
+};
+
+class EbusBoilerPage extends HTMLElement {
+  constructor() {
+    super();
+    this._root = this.attachShadow({ mode: "open" });
+    this._s = { tab: "Now", openInfo: null, hidden: new Set(), nowRange: "6h", cross: null, ref: "status", range: "7d", compare: "default" };
+    this._data = null;
+    this._history = null;
+    this._settings = null;
+    this._draft = null;
+    this._codes = null;
+    this._error = null;
+    this._root.addEventListener("click", (e) => this._click(e));
+    this._root.addEventListener("input", (e) => this._input(e));
+    this._root.addEventListener("change", (e) => this._input(e));
+  }
+
+  set hass(value) {
+    const first = !this._hass;
+    this._hass = value;
+    if (first && this.isConnected) this._connect();
+  }
+
+  get hass() {
+    return this._hass;
+  }
+
+  set narrow(_v) {}
+  set route(_v) {}
+  set panel(_v) {}
+
+  connectedCallback() {
+    installFonts();
+    if (this._hass) this._connect();
+    this._render();
+  }
+
+  disconnectedCallback() {
+    if (this._unsub) this._unsub.then((u) => u()).catch(() => {});
+    this._unsub = null;
+  }
+
+  async _connect() {
+    if (this._unsub) return;
+    this._unsub = this._hass.connection.subscribeMessage((data) => {
+      this._data = data;
+      if (!this._editing()) this._render();
+    }, { type: "ebus_boiler/subscribe" });
+    try {
+      this._codes = await this._hass.callWS({ type: "ebus_boiler/codes" });
+      this._settings = await this._hass.callWS({ type: "ebus_boiler/settings/get" });
+    } catch (err) {
+      this._error = err.message || String(err);
+    }
+    this._render();
+  }
+
+  _editing() {
+    const a = this._root.activeElement;
+    return a && (a.tagName === "INPUT" || a.tagName === "SELECT");
+  }
+
+  _set(patch) {
+    Object.assign(this._s, patch);
+    if (patch.tab === "History" || patch.range || patch.compare) this._loadHistory();
+    if (patch.tab === "Settings") this._draft = this._settings ? JSON.parse(JSON.stringify(this._settings)) : null;
+    this._render();
+  }
+
+  async _loadHistory() {
+    try {
+      const msg = { type: "ebus_boiler/history", range: this._s.range };
+      if (this._s.compare !== "default") msg.compare = this._s.compare === "none" ? null : this._s.compare;
+      this._history = await this._hass.callWS(msg);
+    } catch (err) {
+      this._error = err.message || String(err);
+    }
+    this._render();
+  }
+
+  async _ws(msg) {
+    try {
+      this._error = null;
+      return await this._hass.callWS(msg);
+    } catch (err) {
+      this._error = err.message || String(err);
+      this._render();
+      return null;
+    }
+  }
+
+  // ---- events ---------------------------------------------------------
+
+  _click(e) {
+    const el = e.target.closest("[data-act]");
+    if (!el) return;
+    const act = el.dataset.act;
+    const v = el.dataset.v;
+    if (act === "tab") this._set({ tab: v, openInfo: null });
+    else if (act === "info") this._set({ openInfo: this._s.openInfo === v ? null : v });
+    else if (act === "close") this._set({ openInfo: null });
+    else if (act === "series") {
+      const h = this._s.hidden;
+      h.has(v) ? h.delete(v) : h.add(v);
+      this._render();
+    } else if (act === "now-range") this._set({ nowRange: v, cross: null });
+    else if (act === "cross") this._set({ cross: this._s.cross === Number(v) ? null : Number(v) });
+    else if (act === "link") this._ws({ type: "ebus_boiler/link", domain: v });
+    else if (act === "unlink") this._ws({ type: "ebus_boiler/unlink", domain: v });
+    else if (act === "range") this._set({ range: v });
+    else if (act === "compare") this._set({ compare: v });
+    else if (act === "ref") this._set({ ref: v });
+    else if (act === "control") this._ws({ type: "ebus_boiler/control", enabled: v === "on" });
+    else if (act === "restart" && this._draft) { this._draft.restart = v; this._render(); }
+    else if (act === "revert") { this._draft = JSON.parse(JSON.stringify(this._settings)); this._error = null; this._render(); }
+    else if (act === "save") this._save();
+  }
+
+  _input(e) {
+    const el = e.target;
+    if (!this._draft || !el.dataset.field) return;
+    const [a, b] = el.dataset.field.split(".");
+    const value = el.type === "checkbox" ? el.checked : Number(el.value);
+    if (b) this._draft[a][b] = value; else this._draft[a] = value;
+    if (el.type === "checkbox") this._render();
+  }
+
+  async _save() {
+    const saved = await this._ws({ type: "ebus_boiler/settings/save", settings: this._draft });
+    if (saved) {
+      this._settings = saved;
+      this._draft = JSON.parse(JSON.stringify(saved));
+      this._render();
+    }
+  }
+
+  // ---- shared pieces --------------------------------------------------
+
+  _info(id, label, explain, right = false) {
+    const open = this._s.openInfo === id;
+    return `<span class="info-wrap"><button class="info" data-act="info" data-v="${esc(id)}" aria-label="Explain ${esc(label)}">i</button>${
+      open ? `<div class="dd-scrim" data-act="close"></div><div class="info-pop${right ? " r" : ""}" role="dialog"><b>${esc(label)}</b>${esc(explain)}</div>` : ""}</span>`;
+  }
+
+  _notLinked(text, domain) {
+    return `<div class="notlinked"><div class="spacer">${esc(text)}</div><button class="btn sm" data-act="link" data-v="${domain}">Link</button></div>`;
+  }
+
+  _linked(domain) {
+    return (this._data?.control?.linked || []).includes(domain);
+  }
+
+  // ---- render ---------------------------------------------------------
+
+  _render() {
+    const tab = this._s.tab;
+    const body = !this._data && !this._error
+      ? `<main><div class="empty">Connecting to the boiler…</div></main>`
+      : tab === "Now" ? this._now() : tab === "History" ? this._historyTab() : this._settingsTab();
+    this._root.innerHTML = `<style>${STYLES}</style><div class="bp">${this._appbar()}${this._tabs()}${
+      this._error ? `<div class="notice error" role="alert">${esc(this._error)}</div>` : ""}${body}</div>`;
+  }
+
+  _appbar() {
+    const state = this._data?.control?.state || "own_settings";
+    const [pill, cls] = CONTROL[state];
+    const right = this._s.tab === "Settings"
+      ? `<button class="btn quiet" data-act="revert">Revert</button><button class="btn primary" data-act="save">Save</button>`
+      : `<span class="small hide-sm">Protherm Jaguar Condens 18/24</span><span class="id" title="ebusd · bai">bai · 08</span>`;
+    return `<div class="appbar"><span class="mark"></span><div class="appname">Boiler</div><span class="${cls}">${pill}</span><span class="spacer"></span>${right}</div>`;
+  }
+
+  _tabs() {
+    return `<div class="tabs" role="tablist">${["Now", "History", "Settings"].map((t) =>
+      `<button class="${t === this._s.tab ? "active" : ""}" role="tab" data-act="tab" data-v="${t}">${t}</button>`).join("")}</div>`;
+  }
+
+  // ---- Now ------------------------------------------------------------
+
+  _now() {
+    const d = this._data;
+    const n = d.now;
+    const c = d.control;
+    const st = n.status;
+    const sections = [];
+    if (n.fault) {
+      const f = n.fault;
+      sections.push(`<section><div class="fault" role="alert"><div class="fhead"><span class="status critical">Fault</span>
+        <span class="codeline"><span class="code">${esc(f.code)}</span>${this._info("fault", f.code + " · " + f.label, f.explain)}</span>
+        <span class="read">${esc(f.label)}</span></div><div class="small">${esc(f.explain)}</div>
+        <div class="frow"><span class="lbl">Who fixes it</span><span>${f.who === "you" ? "You" : "A technician"}</span></div>
+        <div class="frow"><span class="lbl">First step</span><span>${esc(f.action)}</span></div>
+        <div class="frow"><span class="lbl">Reset</span><span class="small">On the boiler: hold the power button for 3 s. It allows 5 resets in a row; if the fault returns after that, call a technician. Home Assistant cannot reset it.</span></div>
+        </div></section>`);
+    }
+    sections.push(`<section><div class="sl">What the house is doing <span class="est">— read-only, from the heat requests and the status code</span></div>
+      <div class="band"><div class="row tall"><div class="grow"><div>${esc(d.house.title)}</div><div class="sub">${esc(d.house.detail)}</div></div>
+      <span class="${HOUSE_PILL[d.house.pill] || "status offline"}">${esc(d.house.pill)}</span></div></div></section>`);
+
+    const asked = c.flow_sent ?? n.flow_target;
+    const gap = asked != null && n.flow != null ? asked - n.flow : null;
+    const pause = st?.code === "S.08" && n.anti_cycling_left;
+    const hw = this._settings?.hot_water;
+    const t = n.starts_today;
+    const total = t.heating + t.hot_water + t.unclassified;
+    sections.push(`<section><div class="sl">Boiler now</div><div class="grid g4">
+      <div class="cell"><span class="lbl">State</span><span class="big codeline">${esc(st?.code || "—")}${st ? this._info("state", st.code + " · " + st.label, st.explain) : ""}</span><span class="small">${esc(st?.label || "No reading yet")}</span></div>
+      <div class="cell"><span class="lbl">Flow</span><span class="big">${f1(n.flow)}<span class="unit">°C</span></span><span class="small">${asked != null ? `asked ${Math.round(asked)} · delivered ${f1(n.flow)} · gap ${f1(gap)} °C` : ""}</span></div>
+      <div class="cell"><span class="lbl">Return</span><span class="big">${f1(n.return)}<span class="unit">°C</span></span><span class="small">${n.flow != null && n.return != null ? `Δ ${f1(n.flow - n.return)} °C across the boiler` : ""}</span></div>
+      <div class="cell"><span class="lbl">Burner</span><span class="big">${n.flame ? Math.round(n.modulation || 0) : 0}<span class="unit">%</span></span>
+        <div class="meter"><div style="width:${n.flame ? Math.round(n.modulation || 0) : 0}%"></div></div><span class="small">${n.flame ? "Burning" : "Off"}</span>
+        ${pause ? `<span class="small pause">Anti-cycling pause · ${Math.round(n.anti_cycling_left)} min left${this._info("pause", "d.67 · Anti-cycling time left", "Minutes until the burner may relight for heating. Hot water is not blocked by this pause.")}</span>` : ""}</div>
+      <div class="cell"><span class="lbl">Pressure</span><span class="read">${n.pressure == null ? "—" : n.pressure.toFixed(1)}<span class="unit">bar</span></span><span class="small">${n.pressure != null && n.pressure < 0.8 ? "low · top up to 1.0–1.4" : "normal 1.0–2.0 bar"}</span></div>
+      <div class="cell"><span class="lbl">Boiler pump</span><span class="read">${n.pump ? "On" : "Off"}<span class="unit">${n.pump ? " · " + Math.round(n.pump) + " %" : ""}</span></span></div>
+      <div class="cell"><span class="lbl">Hot water</span><span class="read">${hw ?? "—"}<span class="unit">°C</span></span><span class="small">set in Settings</span></div>
+      <div class="cell"><span class="lbl">Today</span><span class="read">${total}<span class="unit">starts</span></span><span class="small">${t.heating} heating · ${t.hot_water} hot water${t.unclassified ? " · " + t.unclassified + " too short to classify" : ""}</span></div>
+      </div></section>`);
+
+    sections.push(`<section><div class="sl">From Underfloor heating</div>${d.ufh
+      ? "" : this._notLinked("Link Underfloor heating to see the manifold temperatures, open loops and its pump here.", "underfloor_heating")}</section>`);
+
+    const [, pillCls, title, detail] = CONTROL[c.state];
+    const pill = CONTROL[c.state][0];
+    const anyLinked = c.linked.length > 0;
+    const requests = !anyLinked
+      ? this._notLinked("Link Room Thermostat to let rooms ask for heat. Until then the flow temperature from Settings is sent.", "room_thermostat")
+      : d.requests.length
+        ? `<div class="band">${d.requests.map((r) => `<div class="row tall rq${r.winner ? " selected" : ""}"><div class="grow"><div>${esc(r.label)}</div><div class="sub">${esc(r.reason)}</div></div>
+            <div class="read">${r.flow != null ? Math.round(r.flow) + " °C" : "floor"}</div><div class="small">${Math.max(0, Math.round(r.expires_in / 60))} min</div></div>`).join("")}</div>`
+        : `<div class="band"><div class="row"><div class="grow small">Nobody is asking for heat.</div></div></div>`;
+    sections.push(`<div class="split"><section><div class="sl">Control</div><div class="band">
+      <div class="row tall"><div class="grow"><div>${esc(title)}</div><div class="sub">${esc(detail)}</div></div><span class="${pillCls}">${pill}</span></div>
+      <div class="row"><div class="grow small">Last command</div><div class="val">${ago(c.last_sent_at)}</div></div>
+      <div class="row"><div class="grow small">After a power cut or restart</div><div class="val">${RESTART_TEXT[c.restart] || c.restart}</div></div>
+      <div class="row"><div class="grow small">Heating</div><div class="val">${c.heating_allowed ? "allowed" : "not allowed"}</div></div>
+      <div class="row"><div class="grow small">Flow sent</div><div class="val">${c.space_heating_off ? "space heating off" : c.flow_sent != null ? c.flow_sent + " °C" : "—"}</div></div>
+      <div class="row"><div class="grow small">Flow delivered</div><div class="val">${n.flow != null ? f1(n.flow) + " °C" + (gap != null ? " · gap " + f1(gap) : "") : "—"}</div></div>
+      </div></section><section><div class="sl">Heat requests <span class="est">— the highest one is sent</span></div>${requests}</section></div>`);
+
+    if (d.diagnostics.length) {
+      sections.push(`<section><div class="sl">Diagnostics <span class="est">· each is also a problem sensor in Home Assistant</span></div><div class="band">${d.diagnostics.map((p) =>
+        `<div class="row tall"><span class="${SEV[p.severity][0]}">${SEV[p.severity][1]}</span><div class="grow"><div>${esc(p.title)}</div><div class="sub">${esc(p.detail)}</div></div></div>`).join("")}</div></section>`);
+    }
+
+    sections.push(`<section><div class="sl">Last ${this._s.nowRange === "6h" ? "6" : "24"} hours</div><div class="band">${this._chart(d.chart, d.log, this._s.nowRange === "6h" ? 360 : 1440, true)}</div></section>`);
+
+    sections.push(`<div><section><div class="sl">From Room Thermostat</div>${!this._linked("room_thermostat")
+      ? this._notLinked("Link Room Thermostat to see which rooms are calling for heat.", "room_thermostat")
+      : d.rooms && d.rooms.length
+        ? `<div class="band">${d.rooms.map((r) => `<div class="row rrow"><div class="name">${esc(r.name)}<span class="small"> · ${esc(r.source)}</span></div>
+            <div class="t">${r.temperature != null ? f1(r.temperature) + "°" : "—"}</div><div class="small">→ ${r.target != null ? r.target + "°" : "—"}</div>
+            <span class="${r.action === "heating" ? "status waiting" : "status offline"}">${r.action === "heating" ? "Heating" : "Idle"}</span></div>`).join("")}</div>`
+        : `<div class="band"><div class="row"><div class="grow small">No room is calling for heat.</div></div></div>`}</section></div>`);
+
+    return `<main>${sections.join("")}</main>`;
+  }
+
+  // ---- the chart (canvas "bchart", fed with real minutes) ---------------
+
+  _chart(points, log, span, withRange) {
+    const hidden = this._s.hidden;
+    const now = Date.now() / 1000;
+    const t0 = now - span * 60;
+    const A = { flow: [], ret: [], set: [], mod: [], stat: [], phase: [] };
+    for (const p of points || []) {
+      const m = Math.floor((p.t - t0) / 60);
+      if (m < 0 || m >= span) continue;
+      A.flow[m] = p.flow; A.ret[m] = p.ret; A.set[m] = p.set; A.stat[m] = p.status;
+      const ph = BURNING[p.status] || null;
+      A.phase[m] = ph; A.mod[m] = ph ? Math.round(p.mod || 0) : 0;
+    }
+    const filled = A.stat.filter(Boolean).length;
+    const top = `<div class="bc-top"><span class="small">${filled ? this._summary(A, span) : "Collecting readings · the chart fills in as they arrive"}</span>${withRange
+      ? `<div class="seg" role="group" aria-label="Chart range">${["6h", "24h"].map((g) => `<button class="${g === this._s.nowRange ? "on" : ""}" data-act="now-range" data-v="${g}">${g === "6h" ? "6 h" : "24 h"}</button>`).join("")}</div>` : ""}</div>`;
+    if (!filled) return `<div class="bc">${top}</div>`;
+
+    const X = (m) => (m / span) * 1000;
+    const scale = (lo, hi, H) => (v) => H - ((v - lo) / (hi - lo)) * H;
+    const path = (arr, y) => {
+      let d = "", pen = false;
+      for (let m = 0; m < span; m++) {
+        const v = arr[m];
+        if (v == null) { pen = false; continue; }
+        d += (pen ? "L" : "M") + X(m).toFixed(1) + " " + y(v).toFixed(1) + " ";
+        pen = true;
+      }
+      return d.trim();
+    };
+    let lo = 99, hi = 0;
+    for (const a of [A.flow, A.ret, A.set]) for (const v of a) if (v != null) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+    lo = Math.floor((lo - 1) / 2) * 2; hi = Math.ceil((hi + 1) / 2) * 2;
+    const wStep = hi - lo <= 10 ? 2 : hi - lo <= 20 ? 4 : 5;
+    const yw = scale(lo, hi, 140);
+    const ticks = [];
+    for (let v = Math.ceil(lo / wStep) * wStep; v <= hi; v += wStep) ticks.push({ v, y: yw(v) });
+    const last = (arr) => { for (let m = span - 1; m >= 0; m--) if (arr[m] != null) return arr[m]; return null; };
+    const lf = last(A.flow), lr = last(A.ret), ls = last(A.set);
+    const labs = [];
+    const top100 = (v) => (1 - (v - lo) / (hi - lo)) * 100;
+    if (lf != null && !hidden.has("flow")) labs.push(["Flow " + f1(lf), "var(--c-flow)", top100(lf)]);
+    if (ls != null && !hidden.has("set")) labs.push(["Set " + Math.round(ls), "var(--muted)", top100(ls)]);
+    if (lr != null && !hidden.has("ret")) labs.push(["Return " + f1(lr), "var(--c-return)", top100(lr)]);
+    labs.sort((a, b) => a[2] - b[2]);
+    for (let i = 1; i < labs.length; i++) if (labs[i][2] - labs[i - 1][2] < 11) labs[i][2] = labs[i - 1][2] + 11;
+    const vis = (k) => (hidden.has(k) ? "0" : "1");
+
+    const bars = [], pauses = [];
+    let rs = null, rk = null;
+    for (let m = 0; m <= span; m++) {
+      const k = m < span && A.phase[m] ? A.phase[m] + ":" + A.mod[m] : null;
+      if (k !== rk) {
+        if (rk) {
+          const [pz, mo] = rk.split(":");
+          const h = (Number(mo) / 100) * 56;
+          bars.push(`<rect x="${X(rs).toFixed(1)}" y="${(56 - h).toFixed(1)}" width="${Math.max(X(m) - X(rs), 1.2).toFixed(1)}" height="${h.toFixed(1)}" fill="${pz === "h" ? "var(--c-flame)" : "var(--c-hw)"}"></rect>`);
+        }
+        rs = m; rk = k;
+      }
+    }
+    let ps = null;
+    for (let m = 0; m <= span; m++) {
+      const inP = m < span && A.stat[m] === "S.08";
+      if (inP && ps == null) ps = m;
+      if (!inP && ps != null) { pauses.push(`<rect x="${X(ps).toFixed(1)}" y="0" width="${(X(m) - X(ps)).toFixed(1)}" height="56" fill="var(--muted)" fill-opacity=".22"></rect>`); ps = null; }
+    }
+
+    const N = 24;
+    const mAt = (k) => Math.min(span - 1, Math.round(((k + 0.5) * span) / N));
+    let cm = this._s.cross == null ? span - 1 : mAt(this._s.cross);
+    while (cm > 0 && A.stat[cm] == null) cm--;
+    const code = A.stat[cm];
+    const cinfo = code && this._codes?.status?.[code];
+    const vals = [
+      ["Flow", f1(A.flow[cm]), "sw", "background:var(--c-flow)"],
+      ["Return", f1(A.ret[cm]), "sw", "background:var(--c-return)"],
+      ["Set", A.set[cm] != null ? Math.round(A.set[cm]) : "—", "sw dash", ""],
+      ["Burner", A.mod[cm] ? A.mod[cm] + " %" : "off", "sw box", A.phase[cm] === "w" ? "background:var(--c-hw)" : "background:var(--c-flame)"],
+    ];
+    const tAt = (m) => t0 + m * 60;
+    const read = `<div class="bc-read" aria-live="polite"><span class="bc-t">${hhmm(tAt(cm))}${this._s.cross == null ? " · latest" : ""}</span>
+      <span class="codeline"><span class="code">${esc(code || "—")}</span>${cinfo ? this._info("rd", code + " · " + cinfo.label, cinfo.explain) : ""}</span>
+      <span class="bc-lbl">${esc(cinfo?.label || "")}</span>${vals.map(([k, v, swc, sw]) => `<span class="bc-v"><i class="${swc}" style="${sw}"></i>${k} <b>${v}</b></span>`).join("")}</div>`;
+
+    const ev = (log || []).filter((e) => e.t >= t0 && e.t <= now).map((e, i) => {
+      const p = ((e.t - t0) / (span * 60)) * 100;
+      const kind = e.source === "Underfloor" ? "loop" : "flow";
+      const id = "ev-" + i;
+      return `<span class="evw" style="left:${p.toFixed(2)}%"><button class="evm k-${kind}" data-act="info" data-v="${id}" aria-label="Explain ${esc(e.what)}"></button>${
+        this._s.openInfo === id ? `<div class="dd-scrim" data-act="close"></div><div class="info-pop${p > 60 ? " r" : ""}" role="dialog"><b>${hhmm(e.t)} · ${esc(e.what)}</b>${esc(e.why)}</div>` : ""}</span>`;
+    }).join("");
+
+    const xl = [];
+    const firstHour = Math.ceil(t0 / 3600) * 3600;
+    for (let t = firstHour; t <= now; t += 3600) {
+      const p = ((t - t0) / (span * 60)) * 100;
+      const h = new Date(t * 1000).getHours();
+      if (span > 400 && h % 3) continue;
+      const tr = p < 2 ? "translateX(0)" : p > 98 ? "translateX(-100%)" : "translateX(-50%)";
+      xl.push(`<span style="left:${p.toFixed(2)}%;transform:${tr}">${String(h).padStart(2, "0")}:00</span>`);
+    }
+
+    const chip = (k, label, swatch) => `<button class="lg${hidden.has(k) ? " off" : ""}" aria-pressed="${!hidden.has(k)}" data-act="series" data-v="${k}">${swatch}${label}</button>`;
+    return `<div class="bc">${top}${read}
+      <div class="bc-stack">
+        <div class="bc-pt">Boiler water · °C</div>
+        <div class="bc-p" style="height:140px">
+          ${ticks.map((t) => `<div class="ylab" style="top:${((t.y / 140) * 100).toFixed(2)}%">${t.v}°</div>`).join("")}
+          ${labs.map(([txt, col, tp]) => `<div class="bc-rl" style="top:${tp.toFixed(1)}%;color:${col}">${txt}</div>`).join("")}
+          <svg viewBox="0 0 1000 140" preserveAspectRatio="none" aria-hidden="true">
+            ${ticks.map((t) => `<line x1="0" x2="1000" y1="${t.y.toFixed(1)}" y2="${t.y.toFixed(1)}" stroke="var(--line)" stroke-width="1" vector-effect="non-scaling-stroke"></line>`).join("")}
+            <path d="${path(A.set, yw)}" fill="none" stroke-opacity="${vis("set")}" stroke="var(--c-set)" stroke-width="1.25" stroke-dasharray="5 4" vector-effect="non-scaling-stroke"></path>
+            <path d="${path(A.ret, yw)}" fill="none" stroke-opacity="${vis("ret")}" stroke="var(--c-return)" stroke-width="1.75" stroke-linejoin="round" vector-effect="non-scaling-stroke"></path>
+            <path d="${path(A.flow, yw)}" fill="none" stroke-opacity="${vis("flow")}" stroke="var(--c-flow)" stroke-width="1.75" stroke-linejoin="round" vector-effect="non-scaling-stroke"></path>
+          </svg>
+        </div>
+        ${hidden.has("burner") ? "" : `<div class="bc-pt">Burner · % of max power</div>
+        <div class="bc-p" style="height:56px;margin-bottom:12px">
+          <div class="ylab" style="top:0%">100</div><div class="ylab" style="top:50%">50</div><div class="ylab" style="top:100%">0</div>
+          <div class="bc-rl" style="top:67%;color:var(--muted);font-weight:400">min ≈ 33 %</div>
+          <svg viewBox="0 0 1000 56" preserveAspectRatio="none" aria-hidden="true"><rect x="0" y="0" width="1000" height="56" fill="var(--raised)"></rect>${pauses.join("")}${bars.join("")}
+            <line x1="0" x2="1000" y1="37.5" y2="37.5" stroke="var(--ink)" stroke-width="1" stroke-dasharray="3 3" stroke-opacity=".7" vector-effect="non-scaling-stroke"></line></svg>
+        </div>`}
+        <div class="bc-x" style="left:calc(var(--gl) + (100% - var(--gl) - var(--gr)) * ${(cm / span).toFixed(4)})"></div>
+        <div class="bc-snap">${Array.from({ length: N }, (_, k) => `<button data-act="cross" data-v="${k}" aria-label="Show values at ${hhmm(tAt(mAt(k)))}"></button>`).join("")}</div>
+      </div>
+      ${hidden.has("events") ? "" : `<div class="bc-pt">Events · tap a marker</div><div class="bc-ev">${ev}</div>`}
+      <div class="bc-xax">${xl.join("")}</div>
+      </div>
+      <div class="legend"><span class="small lg-hint">Show:</span>
+        ${chip("flow", "Flow", '<i class="sw" style="background:var(--c-flow)"></i>')}
+        ${chip("ret", "Return", '<i class="sw" style="background:var(--c-return)"></i>')}
+        ${chip("set", "Setpoint sent", '<i class="sw dash"></i>')}
+        ${chip("burner", "Burner: heating · hot water · pause", '<i class="sw box" style="background:var(--c-flame)"></i><i class="sw box" style="background:var(--c-hw)"></i><i class="sw box tint"></i>')}
+        ${chip("events", "Events", '<i class="sw dia" style="background:var(--muted)"></i>')}
+      </div>`;
+  }
+
+  _summary(A, span) {
+    const runs = (p) => { const out = []; let s0 = null; for (let m = 0; m <= span; m++) { const on = m < span && A.phase[m] === p; if (on && s0 == null) s0 = m; if (!on && s0 != null) { out.push(m - s0); s0 = null; } } return out; };
+    const hr = runs("h"), wr = runs("w");
+    const med = (a) => { if (!a.length) return 0; const c = [...a].sort((x, y) => x - y); return c[Math.floor(c.length / 2)]; };
+    let hMin = 0, atMin = 0;
+    for (let m = 0; m < span; m++) if (A.phase[m] === "h") { hMin++; if (A.mod[m] <= 33) atMin++; }
+    return `${hr.length} heating burns · ${wr.length} hot water · median heating burn ${med(hr)} min · duty ${Math.round((hMin / span) * 100)} % · at minimum ${hMin ? Math.round((atMin / hMin) * 100) : 0} %`;
+  }
+
+  // ---- History and Settings (Tasks 13 and 14) ---------------------------
+
+  _historyTab() {
+    return `<main><div class="empty">History loads here.</div></main>`;
+  }
+
+  _settingsTab() {
+    return `<main><div class="empty">Settings load here.</div></main>`;
+  }
+}
+
+customElements.define("ha-panel-ebus-boiler-page", EbusBoilerPage);
+// The bare name too, for the preview harness, which mounts the element directly.
+customElements.define("ebus-boiler-page", class extends EbusBoilerPage {});
