@@ -26,6 +26,7 @@ def describe_flow_change(
     labels: dict[str, str],
     linked: bool,
     base: float = 40,
+    manual: bool = False,
 ) -> tuple[str, str]:
     """What was sent, and why. A room never asks for a temperature: the boiler
     picks the flow, so only a fixed request (the floor minimum) is said to ask."""
@@ -36,6 +37,9 @@ def describe_flow_change(
     if not linked:
         return what, "Nothing is linked, so the flow for no linked module is sent"
     name = lambda r: labels.get(r.source, r.source)  # noqa: E731
+    if manual:
+        rooms = sorted(name(r) for r in resolved)
+        return what, "Manual flow from Settings" + (f"; {_names(rooms)} want{'s' if len(rooms) == 1 else ''} heat" if rooms else "")
     asking = [r for r in resolved if r.flow is not None]
     if not asking:
         if resolved:

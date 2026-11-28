@@ -682,6 +682,7 @@ class EbusBoilerPage extends HTMLElement {
     else if (act === "control-ask-off") this._set({ confirmOff: true });
     else if (act === "control-keep") this._set({ confirmOff: false });
     else if (act === "idle" && this._draft) { this._draft.space_off_when_idle = v === "true"; this._render(); }
+    else if (act === "flowmode" && this._draft) { this._draft.flow_mode = v; this._render(); }
     else if (act === "draft-toggle" && this._draft) { const [a, b] = v.split("."); this._draft[a][b] = !this._draft[a][b]; this._render(); }
     else if (act === "restart" && this._draft) { this._draft.restart = v; this._render(); }
     else if (act === "revert") { this._draft = JSON.parse(JSON.stringify(this._settings)); this._error = null; this._render(); }
@@ -805,7 +806,7 @@ class EbusBoilerPage extends HTMLElement {
     const total = t.heating + t.hot_water + t.unclassified;
     sections.push(`<section><div class="sl">Boiler now</div><div class="grid g4">
       <div class="cell"><span class="lbl">State</span><span class="big codeline">${esc(st?.code || "—")}${st ? this._info("state", st.code + " · " + st.label, st.explain) : ""}</span><span class="small">${esc(st?.label || "No reading yet")}</span></div>
-      <div class="cell"><span class="lbl">Flow</span><span class="big">${f1(n.flow)}<span class="unit">°C</span></span><span class="askrow">${asked != null ? `<span class="ask">Asked ${Math.round(asked)} °C</span><span class="small">gap ${f1(gap)} °C</span>` : `<span class="ask none">Nothing asked</span>`}</span></div>
+      <div class="cell"><span class="lbl">Flow</span><span class="big">${f1(n.flow)}<span class="unit">°C</span></span><span class="askrow">${asked != null ? `<span class="ask">Target ${Math.round(asked)} °C${this._settings?.flow_mode === "manual" ? " · manual" : ""}</span><span class="small">gap ${f1(gap)} °C</span>` : `<span class="ask none">No heat wanted</span>`}</span></div>
       <div class="cell"><span class="lbl">Return</span><span class="big">${f1(n.return)}<span class="unit">°C</span></span><span class="small">${n.flow != null && n.return != null ? `Δ ${f1(n.flow - n.return)} °C across the boiler` : ""}</span></div>
       <div class="cell"><span class="lbl">Burner</span><span class="big">${n.flame ? Math.round(n.modulation || 0) : 0}<span class="unit">%</span></span>
         <div class="meter"><div style="width:${n.flame ? Math.round(n.modulation || 0) : 0}%"></div></div><span class="small">${n.flame ? "Burning" : "Off"}</span>
@@ -813,7 +814,7 @@ class EbusBoilerPage extends HTMLElement {
       <div class="cell"><span class="lbl">Pressure</span><span class="read">${n.pressure == null ? "—" : n.pressure.toFixed(1)}<span class="unit">bar</span></span><span class="small">${n.pressure != null && n.pressure < 0.8 ? "low · top up to 1.0–1.4" : "normal 1.0–2.0 bar"}</span></div>
       <div class="cell"><span class="lbl">Boiler pump</span><span class="big">${Math.round(n.pump || 0)}<span class="unit">%</span></span>
         <div class="meter"><div style="width:${Math.round(n.pump || 0)}%;background:var(--c-return)"></div></div><span class="small">${n.pump ? (n.pump_state === "overrun" ? "Running · overrun" : "Running") : "Off"}</span></div>
-      <div class="cell"><span class="lbl">Hot water</span><span class="read">${hw ?? "—"}<span class="unit">°C</span></span><span class="small">set in Settings</span></div>
+      <div class="cell"><span class="lbl">Hot water</span><span class="read">${hw ?? "—"}<span class="unit">°C</span></span><span class="small">target · set in Settings</span></div>
       <div class="cell"><span class="lbl">Today</span><span class="read">${total}<span class="unit">starts</span></span><span class="small">${t.heating} heating · ${t.hot_water} hot water${t.unclassified ? " · " + t.unclassified + " too short to classify" : ""}</span></div>
       </div></section>`);
 
@@ -1390,6 +1391,12 @@ class EbusBoilerPage extends HTMLElement {
         <div class="row tall"><div class="grow"><div>When nothing asks for heat</div><div class="sub">"Turn space heating off" saves gas: the boiler only makes hot water, and towel rails stay cold until a room calls. "Keep the lowest flow" keeps radiators lukewarm. Only while a module is linked; with nothing linked the fixed flow below is always sent.</div></div>
           <div class="seg" role="group" aria-label="When nothing asks for heat">${[[true, "Turn space heating off"], [false, "Keep the lowest flow"]].map(([v, l]) =>
             `<button class="${d.space_off_when_idle === v ? "on" : ""}" aria-pressed="${d.space_off_when_idle === v}" data-act="idle" data-v="${v}">${l}</button>`).join("")}</div></div>
+        <div class="row tall"><div class="grow"><div>Flow target</div><div class="sub">${(d.flow_mode || "auto") === "manual"
+          ? "Manual: the boiler gets the flow temperature you set, whenever anything wants heat. Radiator flow, adaptive flow and the floor minimum are not used."
+          : "Auto: the module picks the flow from who wants heat — the radiator flow (or adaptive flow) for radiator rooms, the floor minimum while floor loops are open — and sends the highest."}</div></div>
+          <div class="seg" role="group" aria-label="Flow target">${[["auto", "Auto"], ["manual", "Manual"]].map(([v, l]) =>
+            `<button class="${(d.flow_mode || "auto") === v ? "on" : ""}" aria-pressed="${(d.flow_mode || "auto") === v}" data-act="flowmode" data-v="${v}">${l}</button>`).join("")}</div></div>
+        ${d.flow_mode === "manual" ? `<div class="form">${field("flow_manual", "Flow temperature", "°C", "Sent whenever anything wants heat, whatever it is. Lowest and highest below still apply.", "Manual flow temperature")}</div>` : ""}
         <div class="form">
           ${field("flow_low", "Lowest flow temperature", "°C", "Never sent lower, even if every request is lower.")}
           ${field("flow_high", "Highest flow temperature", "°C", "The boiler itself stops at 75 °C (d.71).")}

@@ -29,7 +29,8 @@ def who_wants_heat(
     others: list[dict] | None = None,
 ) -> dict:
     """`others`: every Room Thermostat room, so the rooms not asking are listed too."""
-    flows = {r.source: r.flow for r in resolved}
+    manual = settings.flow_mode == "manual"
+    flows = {} if manual else {r.source: r.flow for r in resolved}
     base = base_flow(settings.adaptive, outdoor)
     asking = [f for f in flows.values() if f is not None]
     winner = max(asking) if asking else None
@@ -68,7 +69,9 @@ def who_wants_heat(
     if command.disable_hc:
         return {"flow": "no heating", "why": "Nobody is asking for heat, so space heating is off.", "summary": "nobody asking" if not quiet else f"nobody asking, {len(quiet)} {'room' if len(quiet) == 1 else 'rooms'} quiet", "rows": rows}
     sent = _c(command.flow)
-    if not linked:
+    if manual:
+        why = f"Manual: {sent}, set in Settings, is sent whenever anything wants heat."
+    elif not linked:
         why = f"Nothing is linked, so the fixed flow from Settings, {sent}, is sent."
     elif winner is None:
         why = (f"Only floor rooms are asking; the floor loops bring their heat. The lowest flow, {sent}, is sent."

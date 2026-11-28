@@ -142,3 +142,16 @@ def test_adaptive_off_or_missing_rate_does_nothing():
     step = AdaptiveStep(level=0, changed_at=0)
     assert next_step(step, 0.1, 19.0, 21.0, Adaptive(), now=3600) == step
     assert next_step(step, None, 19.0, 21.0, Adaptive(enabled=True), now=3600) == step
+
+
+def test_manual_flow_replaces_every_request():
+    from dataclasses import replace
+
+    from custom_components.ebus_boiler.control import Command, Resolved, Settings, choose
+
+    s = replace(Settings(), flow_mode="manual", flow_manual=38)
+    reqs = [Resolved("underfloor_heating.floor_minimum", "fixed", 42), Resolved("room_thermostat.bedroom", "radiator", 40)]
+    assert choose(reqs, s, linked=True) == Command(38, 45, False)
+    assert choose([], s, linked=True).disable_hc is True  # nobody asks: the idle rule still applies
+    assert choose([], s, linked=False) == Command(38, 45, False)  # nothing linked: the manual flow
+    assert choose(reqs, replace(s, flow_manual=70), linked=True).flow == 55  # highest still applies

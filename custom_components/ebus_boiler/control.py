@@ -49,6 +49,8 @@ class Settings:
     heating_allowed: bool = True
     space_off_when_idle: bool = DEFAULT_SPACE_OFF_WHEN_IDLE
     restart: str = DEFAULT_RESTART
+    flow_mode: str = "auto"  # auto: from who wants heat; manual: flow_manual whenever anything wants heat
+    flow_manual: float = 40.0
     adaptive: Adaptive = field(default_factory=Adaptive)
 
 
@@ -84,13 +86,17 @@ def choose(requests: list[Resolved], settings: Settings, linked: bool) -> Comman
     hot_water = _clamp(settings.hot_water, *HOT_WATER_RANGE)
     if not settings.heating_allowed:
         return Command(settings.flow_low, hot_water, True)
+    manual = settings.flow_mode == "manual"
     if not linked:
         # Nothing can ask for heat, so never turn heating off on our own.
-        return Command(settings.flow_unlinked, hot_water, False)
+        flow = _clamp(settings.flow_manual, settings.flow_low, settings.flow_high) if manual else settings.flow_unlinked
+        return Command(flow, hot_water, False)
     if not requests:
         if settings.space_off_when_idle:
             return Command(settings.flow_low, hot_water, True)
         return Command(settings.flow_low, hot_water, False)
+    if manual:
+        return Command(_clamp(settings.flow_manual, settings.flow_low, settings.flow_high), hot_water, False)
     flows = [r.flow for r in requests if r.flow is not None]
     wanted = max(flows) if flows else settings.flow_low
     return Command(_clamp(wanted, settings.flow_low, settings.flow_high), hot_water, False)

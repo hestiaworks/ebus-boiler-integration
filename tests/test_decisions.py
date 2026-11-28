@@ -62,3 +62,13 @@ async def test_log_writes_store_and_logbook(hass):
     log(hass, store, "Flow sent 40 → 42 °C", "Highest wins", "Boiler", now=100.0)
     [entry] = store.log
     assert (entry.t, entry.what, entry.source) == (100.0, "Flow sent 40 → 42 °C", "Boiler")
+
+
+def test_manual_flow_change_says_manual():
+    from custom_components.ebus_boiler.control import Command, Resolved
+    from custom_components.ebus_boiler.decisions import describe_flow_change
+
+    what, why = describe_flow_change(Command(42, 45, False), Command(38, 45, False),
+                                     [Resolved("room_thermostat.bedroom", "radiator", 40)], {"room_thermostat.bedroom": "Bedroom"},
+                                     True, 40, manual=True)
+    assert (what, why) == ("Flow sent 42 → 38 °C", "Manual flow from Settings; Bedroom wants heat")

@@ -297,7 +297,9 @@ def _validate(data: dict) -> Settings:
     known = {k: v for k, v in data.items() if k in Settings.__dataclass_fields__ and k != "adaptive"}
     settings = Settings(**known, adaptive=adaptive)
     lo, hi = FLOW_LIMITS
-    for name in ("flow_low", "flow_high", "flow_unlinked"):
+    if settings.flow_mode not in ("auto", "manual"):
+        raise vol.Invalid("The flow target is Auto or Manual")
+    for name in ("flow_low", "flow_high", "flow_unlinked", "flow_manual"):
         if not lo <= getattr(settings, name) <= hi:
             raise vol.Invalid(f"Flow temperatures must be {lo}–{hi} °C")
     if settings.flow_low >= settings.flow_high:

@@ -94,3 +94,14 @@ def test_a_floor_room_asking_is_not_listed_twice():
                        enabled=True, linked=True, outdoor=None, others=others)
     assert [r["name"] for r in w["rows"]] == ["Bathroom"]
     assert w["rows"][0]["temperature"] == 23.4
+
+
+def test_manual_flow_is_explained():
+    from dataclasses import replace
+
+    live = [req("underfloor_heating.floor_minimum", "fixed", "Floor loops", 42)]
+    s = replace(S, flow_mode="manual", flow_manual=38)
+    w = who_wants_heat(live, [Resolved(live[0].source, "fixed", 42)], {}, s, Command(38, 45, False),
+                       enabled=True, linked=True, outdoor=None)
+    assert w["why"] == "Manual: 38 °C, set in Settings, is sent whenever anything wants heat."
+    assert w["rows"][0]["note"] is None and w["rows"][0]["highest"] is False

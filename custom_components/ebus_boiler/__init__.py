@@ -47,7 +47,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         from .control import base_flow
 
         what, why = describe_flow_change(old, new, resolved, labels, coordinator.linked(),
-                                         base_flow(store.settings.adaptive, coordinator.outdoor()))
+                                         base_flow(store.settings.adaptive, coordinator.outdoor()),
+                                         manual=store.settings.flow_mode == "manual")
         log(hass, store, what, why, "Boiler")
 
     coordinator.on_flow_change = flow_changed

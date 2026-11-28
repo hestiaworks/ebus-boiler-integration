@@ -20,7 +20,7 @@
       fault: null, flame: true, modulation: 38, flow: 41.2, return: 34.8, pressure: 1.6, pump: 100, pump_state: "on",
       flow_target: 42, anti_cycling_left: 0, starts_today: { heating: 11, hot_water: 17, unclassified: 2 }, stale: [],
     },
-    control: { state: "controlled", enabled: true, restart: "resume", heating_allowed: true, last_sent_at: now - 12,
+    control: { state: "controlled", enabled: true, restart: "resume", flow_mode: "auto", flow_manual: 40, heating_allowed: true, last_sent_at: now - 12,
                last_ok_at: now - 12, flow_sent: 42, space_heating_off: false, linked: ["room_thermostat", "underfloor_heating"] },
     requests: [
       { source: "room_thermostat.bathroom_floor", kind: "floor", label: "Bathroom floor", reason: "Room Thermostat · keep the floor warm", flow: null, expires_in: 480, winner: false },
@@ -48,7 +48,7 @@
     ],
   };
   const codes0 = { status: { "S.04": { label: "Heating: burner on", explain: "Normal heating." }, "S.08": { label: "Heating: anti-cycling pause", explain: "Waiting before the burner may relight." }, "S.00": { label: "No heat needed", explain: "Idle." }, "S.07": { label: "Heating: pump overrun", explain: "Pump runs on." }, "S.14": { label: "Hot water: burner on", explain: "A hot tap." }, "S.03": { label: "Heating: igniting", explain: "Spark." } }, fault: {}, diagnostic: {} };
-  const settings = { flow_low: 30, flow_high: 55, flow_unlinked: 42, hot_water: 45, heating_allowed: true, space_off_when_idle: true, restart: "resume",
+  const settings = { flow_low: 30, flow_high: 55, flow_unlinked: 42, hot_water: 45, heating_allowed: true, space_off_when_idle: true, restart: "resume", flow_mode: "auto", flow_manual: 40,
     adaptive: { enabled: false, base: 40, step: 2, too_slow: 0.2, wait_min: 30, ceiling: 55, back_within: 0.3, weather_curve: false } };
   const iso = (dAgo) => { const d = new Date(Date.now() - dAgo * 86400000); return d.toISOString().slice(0, 10); };
   const history = {
