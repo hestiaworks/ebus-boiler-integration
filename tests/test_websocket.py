@@ -119,7 +119,7 @@ async def test_link_calls_the_other_module(hass, boiler, hass_ws_client):
     hass.services.async_register("room_thermostat", "link", other_link, supports_response=SupportsResponse.ONLY)
     client = await hass_ws_client(hass)
     await ask(client, 1, "link", domain="room_thermostat")
-    assert calls == [{"domain": "ebus_boiler", "entry_id": boiler.entry_id, "version": "0.1.3"}]
+    assert calls == [{"domain": "ebus_boiler", "entry_id": boiler.entry_id, "version": "0.1.4"}]
     assert rt(hass, boiler).store.links["room_thermostat"] == Link("rt-entry", "0.17.0")
 
 
@@ -167,3 +167,54 @@ async def test_subscribe_explains_who_wants_heat(hass, boiler, hass_ws_client):
     assert who["flow"] == "40 °C"
     assert who["why"].startswith("Radiator rooms get the base flow")
     assert who["rows"][0]["name"] == "Bedroom" and who["rows"][0]["note"] is None
+
+
+async def test_history_any_range_with_previous_of_same_length(hass, boiler, hass_ws_client):
+    runtime = rt(hass, boiler)
+    today = date.today()
+    for i in range(0, 20):
+        d = (today - timedelta(days=i)).isoformat()
+        runtime.store.days[d] = a_day(d, 4 if i < 3 else 8)
+    s, e = (today - timedelta(days=2)).isoformat(), today.isoformat()
+    client = await hass_ws_client(hass)
+    result = await ask(client, 1, "history", start=s, end=e, compare="previous")
+    assert result["range"] == [s, e]
+    assert len(result["starts_per_day"]) == 3
+    assert result["base_range"] == [(today - timedelta(days=5)).isoformat(), (today - timedelta(days=3)).isoformat()]
+    assert result["base_kpis"]["heating_starts_per_day"] == 8
+    assert result["first_day"] == (today - timedelta(days=19)).isoformat()
+
+
+async def test_history_custom_comparison_range(hass, boiler, hass_ws_client):
+    runtime = rt(hass, boiler)
+    today = date.today()
+    for i in range(0, 20):
+        d = (today - timedelta(days=i)).isoformat()
+        runtime.store.days[d] = a_day(d, 6 if i >= 15 else 2)
+    cs, ce = (today - timedelta(days=19)).isoformat(), (today - timedelta(days=15)).isoformat()
+    client = await hass_ws_client(hass)
+    result = await ask(client, 1, "history", start=today.isoformat(), end=today.isoformat(),
+                       compare="custom", compare_start=cs, compare_end=ce)
+    assert result["compare"] == "custom"
+    assert result["base_range"] == [cs, ce]
+    assert result["base_kpis"]["heating_starts_per_day"] == 6
+    result = await ask(client, 2, "history", start=today.isoformat(), end=today.isoformat(), compare="none")
+    assert result["compare"] == "none" and result["base_kpis"] is None and result["base_range"] is None
+
+
+async def test_history_future_end_is_today_and_reversed_dates_swap(hass, boiler, hass_ws_client):
+    today = date.today()
+    client = await hass_ws_client(hass)
+    result = await ask(client, 1, "history", start=today.isoformat(), end=(today + timedelta(days=5)).isoformat())
+    assert result["range"] == [today.isoformat(), today.isoformat()]
+    result = await ask(client, 2, "history", start=today.isoformat(), end=(today - timedelta(days=3)).isoformat())
+    assert result["range"] == [(today - timedelta(days=3)).isoformat(), today.isoformat()]
+
+
+async def test_history_bad_dates_are_an_error_not_a_crash(hass, boiler, hass_ws_client):
+    client = await hass_ws_client(hass)
+    for n, data in enumerate([{"start": "28 Nov", "end": "2026-11-28"},
+                              {"start": "2026-11-20", "end": "2026-11-21", "compare": "custom"}], 1):
+        await client.send_json({"id": n, "type": "ebus_boiler/history", **data})
+        message = await client.receive_json()
+        assert not message["success"], data

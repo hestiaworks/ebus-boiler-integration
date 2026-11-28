@@ -28,6 +28,7 @@ from .stats import burn_histogram, kpis
 
 BEFORE_MODULE_DEFAULT_DAYS = 60
 RANGES = {"24h": 1, "7d": 7, "30d": 30}
+BEFORE_MODULE_FROM = date(2026, 10, 17)  # first day of the boiler_test era
 
 
 def _runtime(hass):
@@ -155,21 +156,29 @@ def _period(store_days: dict, start: date, end: date) -> list:
     return [store_days[d] for d in sorted(store_days) if start.isoformat() <= d <= end.isoformat()]
 
 
+def _iso(value: str) -> date:
+    try:
+        return date.fromisoformat(value)
+    except (TypeError, ValueError) as err:
+        raise vol.Invalid(f"{value!r} is not a date (YYYY-MM-DD)") from err
+
+
 @websocket_api.require_admin
 @websocket_api.websocket_command({
     vol.Required("type"): "ebus_boiler/history",
     vol.Optional("range", default="7d"): vol.In(["24h", "7d", "30d", "custom"]),
-    vol.Optional("start"): str, vol.Optional("end"): str,
-    vol.Optional("compare"): vol.Any(None, vol.In(["before_module", "previous", "custom"])),
-    vol.Optional("compare_start"): str, vol.Optional("compare_end"): str,
+    vol.Optional("start"): _iso, vol.Optional("end"): _iso,
+    vol.Optional("compare"): vol.Any(None, vol.In(["before_module", "previous", "custom", "none"])),
+    vol.Optional("compare_start"): _iso, vol.Optional("compare_end"): _iso,
 })
 @websocket_api.async_response
 async def ws_history(hass, connection, msg) -> None:
     runtime = _runtime(hass)
     store, c = runtime.store, runtime.coordinator
     today = dt_util.now().date()
-    if msg["range"] == "custom":
-        start, end = date.fromisoformat(msg["start"]), date.fromisoformat(msg["end"])
+    if "start" in msg or "end" in msg:
+        start, end = msg.get("start", msg.get("end")), msg.get("end", msg.get("start"))
+        start, end = sorted((min(start, today), min(end, today)))
     else:
         end = today - timedelta(days=1) if msg["range"] != "24h" else today
         start = end - timedelta(days=RANGES[msg["range"]] - 1)
@@ -178,18 +187,21 @@ async def ws_history(hass, connection, msg) -> None:
         days[c.today().date] = c.today()
     current = _period(days, start, end)
     takeover = dt_util.as_local(dt_util.utc_from_timestamp(store.takeover_at)).date() if store.takeover_at else None
-    compare = msg.get("compare", "default")
+    compare = msg.get("compare", "default") or "none"
     if compare == "default":
         compare = "before_module" if takeover and (today - takeover).days <= BEFORE_MODULE_DEFAULT_DAYS else "previous"
     if compare == "before_module" and takeover:
-        base_range = (date(2026, 10, 17), takeover - timedelta(days=1))
+        base_range = (BEFORE_MODULE_FROM, takeover - timedelta(days=1))
     elif compare == "previous":
         span = (end - start).days + 1
         base_range = (start - timedelta(days=span), start - timedelta(days=1))
     elif compare == "custom":
-        base_range = (date.fromisoformat(msg["compare_start"]), date.fromisoformat(msg["compare_end"]))
+        if "compare_start" not in msg or "compare_end" not in msg:
+            connection.send_error(msg["id"], "invalid_format", "A custom comparison needs compare_start and compare_end")
+            return
+        base_range = tuple(sorted((min(msg["compare_start"], today), min(msg["compare_end"], today))))
     else:
-        base_range = None
+        compare, base_range = "none", None
     base = _period(days, *base_range) if base_range else []
     def local(t: float) -> str:
         return dt_util.as_local(dt_util.utc_from_timestamp(t)).date().isoformat()
@@ -199,6 +211,8 @@ async def ws_history(hass, connection, msg) -> None:
                    if base_range else [])
     connection.send_result(msg["id"], {
         "range": [start.isoformat(), end.isoformat()], "compare": compare,
+        "base_range": [base_range[0].isoformat(), base_range[1].isoformat()] if base_range else None,
+        "first_day": min(days) if days else None,
         "kpis": kpis(current), "base_kpis": kpis(base) if base else None,
         "base_approximate": any(d.approximate for d in base),
         "starts_per_day": [{"date": d.date, "heating": d.starts_heating, "hot_water": d.starts_hot_water,
