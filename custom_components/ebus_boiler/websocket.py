@@ -54,6 +54,38 @@ def _entity_state(hass, domain: str, unique_id: str):
     return hass.states.get(entity_id) if entity_id else None
 
 
+def _ufh(hass, runtime) -> dict | None:
+    """Underfloor heating's manifold, read from its entities by unique id (heating-modules contract)."""
+    link = runtime.store.links.get("underfloor_heating")
+    if link is None:
+        return None
+    reg = er.async_get(hass)
+
+    def state(domain: str, suffix: str):
+        entity_id = reg.async_get_entity_id(domain, "underfloor_heating", f"{link.entry_id}_{suffix}")
+        return hass.states.get(entity_id) if entity_id else None
+
+    def number(domain: str, suffix: str) -> float | None:
+        st = state(domain, suffix)
+        try:
+            return float(st.state) if st is not None else None
+        except ValueError:
+            return None
+
+    pump = state("binary_sensor", "pump")
+    loops = []
+    for n in range(1, 7):
+        st = state("sensor", f"loop_{n}_valve")
+        if st is not None:
+            loops.append({"n": n, "name": st.attributes.get("name") or f"Loop {n}", "state": st.state})
+    return {
+        "supply": number("sensor", "supply_temperature"), "return": number("sensor", "return_temperature"),
+        "heat_kw": number("sensor", "heat_output"),
+        "pump": None if pump is None or pump.state not in ("on", "off") else pump.state == "on",
+        "open": sum(1 for loop in loops if loop["state"] in ("open", "opening")), "loops": loops,
+    }
+
+
 def _all_rooms(hass, runtime) -> list[dict] | None:
     """Every Room Thermostat room as that module sees it, asking or not."""
     if "room_thermostat" not in runtime.store.links:
@@ -138,7 +170,7 @@ def now_payload(hass: HomeAssistant) -> dict[str, Any]:
                       "winner": winner is not None and resolved.get(r.source) == winner} for r in live],
         "diagnostics": [asdict(p) for p in c.problems(now)],
         "house": _house(s, live, c.last_command),
-        "ufh": None,  # Underfloor heating does not exist yet; its plan fills this in.
+        "ufh": _ufh(hass, runtime),
         "rooms": rooms,
         "who": who_wants_heat(live, c.resolved(now), _room_states(hass, runtime, live), runtime.store.settings,
                               c.last_command, c.enabled, c.linked(), c.outdoor(), rooms),

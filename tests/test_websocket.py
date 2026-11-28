@@ -119,7 +119,7 @@ async def test_link_calls_the_other_module(hass, boiler, hass_ws_client):
     hass.services.async_register("room_thermostat", "link", other_link, supports_response=SupportsResponse.ONLY)
     client = await hass_ws_client(hass)
     await ask(client, 1, "link", domain="room_thermostat")
-    assert calls == [{"domain": "ebus_boiler", "entry_id": boiler.entry_id, "version": "0.1.5"}]
+    assert calls == [{"domain": "ebus_boiler", "entry_id": boiler.entry_id, "version": "0.1.6"}]
     assert rt(hass, boiler).store.links["room_thermostat"] == Link("rt-entry", "0.17.0")
 
 
@@ -252,3 +252,31 @@ async def test_subscribe_lists_quiet_rooms(hass, boiler, hass_ws_client):
     rows = (await client.receive_json())["event"]["who"]["rows"]
     assert rows == [{"name": "Office", "source": "radiators", "temperature": 21.1, "target": 21, "action": "idle",
                      "note": None, "highest": False, "asking": False, "state": "not_asking"}]
+
+
+async def test_ufh_section_reads_entities_by_unique_id(hass, boiler, hass_ws_client):
+    runtime = rt(hass, boiler)
+    reg = er.async_get(hass)
+
+    def entity(domain, suffix, state, attrs=None):
+        e = reg.async_get_or_create(domain, "underfloor_heating", f"ufh-entry_{suffix}", suggested_object_id=f"ufh_{suffix}")
+        hass.states.async_set(e.entity_id, state, attrs or {})
+
+    entity("sensor", "supply_temperature", "38.4")
+    entity("sensor", "return_temperature", "31.9")
+    entity("sensor", "heat_output", "2.1")
+    entity("binary_sensor", "pump", "on")
+    for n in range(1, 7):
+        entity("sensor", f"loop_{n}_valve", "open" if n in (1, 5, 6) else "closed", {"name": f"Loop {n}"})
+
+    async def payload(mid):
+        client = await hass_ws_client(hass)
+        await client.send_json({"id": mid, "type": "ebus_boiler/subscribe"})
+        await client.receive_json()
+        return (await client.receive_json())["event"]["ufh"]
+
+    assert await payload(1) is None  # not linked
+    runtime.store.links["underfloor_heating"] = Link("ufh-entry", "0.1.0")
+    ufh = await payload(2)
+    assert (ufh["supply"], ufh["return"], ufh["pump"], ufh["heat_kw"], ufh["open"]) == (38.4, 31.9, True, 2.1, 3)
+    assert ufh["loops"][0] == {"n": 1, "name": "Loop 1", "state": "open"}

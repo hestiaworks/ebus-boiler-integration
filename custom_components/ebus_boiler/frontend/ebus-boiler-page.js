@@ -811,8 +811,14 @@ class EbusBoilerPage extends HTMLElement {
       <div class="cell"><span class="lbl">Today</span><span class="read">${total}<span class="unit">starts</span></span><span class="small">${t.heating} heating · ${t.hot_water} hot water${t.unclassified ? " · " + t.unclassified + " too short to classify" : ""}</span></div>
       </div></section>`);
 
-    sections.push(`<section><div class="sl">From Underfloor heating</div>${d.ufh
-      ? "" : this._notLinked("Link Underfloor heating to see the manifold temperatures, open loops and its pump here.", "underfloor_heating")}</section>`);
+    const u = d.ufh;
+    const ufhCells = u ? `<div class="grid g4">
+      <div class="cell"><span class="lbl">Manifold supply</span><span class="read">${f1(u.supply)}<span class="unit">°C</span></span><span class="small">after the mixing valve</span></div>
+      <div class="cell"><span class="lbl">Manifold return</span><span class="read">${f1(u.return)}<span class="unit">°C</span></span><span class="small">${u.supply != null && u.return != null ? "Δ " + f1(u.supply - u.return) : ""}${u.heat_kw ? " · ≈ " + f1(u.heat_kw) + " kW" : ""}</span></div>
+      <div class="cell"><span class="lbl">Manifold pump</span><span class="read">${u.pump == null ? "—" : u.pump ? "On" : "Off"}</span><span class="small">${u.pump == null ? "not controlled by Underfloor heating" : ""}</span></div>
+      <div class="cell"><span class="lbl">Loops open</span><div class="loops">${u.loops.map((l) => `<div class="${l.state === "open" || l.state === "opening" ? "open" : ""}" title="${esc(l.name)} · ${esc(l.state)}">${l.n}</div>`).join("")}</div><span class="small">${u.open} of ${u.loops.length}</span></div></div>` : "";
+    sections.push(`<section><div class="sl">From Underfloor heating</div>${u
+      ? ufhCells : this._notLinked("Link Underfloor heating to see the manifold temperatures, open loops and its pump here.", "underfloor_heating")}</section>`);
 
     const [, pillCls, title, detail] = CONTROL[c.state];
     const pill = CONTROL[c.state][0];

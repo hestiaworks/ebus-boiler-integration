@@ -20,7 +20,7 @@ async def request(hass, source="room_thermostat.bedroom", **extra):
 
 async def test_link_returns_entry_and_version(hass, boiler):
     response = await link(hass)
-    assert response == {"entry_id": boiler.entry_id, "version": "0.1.5"}
+    assert response == {"entry_id": boiler.entry_id, "version": "0.1.6"}
     assert hass.data[DOMAIN][boiler.entry_id].store.links["room_thermostat"].entry_id == "rt"
 
 
