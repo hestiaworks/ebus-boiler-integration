@@ -44,12 +44,12 @@ def describe_flow_change(
     top = max(asking, key=lambda r: r.flow)
     others = sorted(name(r) for r in resolved if r is not top)
     if top.kind == "fixed":
-        why = f"{name(top)} asks {round(top.flow)} °C, the highest request"
+        why = f"{name(top)} needs at least {round(top.flow)} °C, the most of any request"
         return what, why + (f". {_names(others)} also want{'s' if len(others) == 1 else ''} heat" if others else "")
     if round(top.flow) > round(base):
         return what, f"{name(top)} is warming slowly, so the flow was raised to {round(top.flow)} °C"
     rooms = sorted(name(r) for r in resolved)
-    return what, f"{_names(rooms)} want{'s' if len(rooms) == 1 else ''} heat; radiator rooms get the base flow, {round(base)} °C"
+    return what, f"{_names(rooms)} want{'s' if len(rooms) == 1 else ''} heat; radiator rooms get the radiator flow, {round(base)} °C"
 
 
 def log(hass: HomeAssistant, store: BoilerStore, what: str, why: str, source: str, now: float | None = None) -> None:

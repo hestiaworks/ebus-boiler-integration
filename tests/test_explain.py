@@ -19,7 +19,7 @@ def test_radiators_at_the_base_flow_say_so_and_name_no_temperature():
     resolved = [Resolved(r.source, "radiator", 40) for r in live]
     w = who_wants_heat(live, resolved, ROOMS, S, Command(40, 45, False), enabled=True, linked=True, outdoor=None)
     assert w["flow"] == "40 °C"
-    assert w["why"] == "Radiator rooms get the base flow, 40 °C (Settings → Adaptive flow)."
+    assert w["why"] == "Radiator rooms get the radiator flow, 40 °C (set in Settings)."
     assert w["summary"] == "2 asking · sending 40 °C"
     bedroom = w["rows"][0]
     assert (bedroom["name"], bedroom["source"], bedroom["note"]) == ("Bedroom", "radiators", None)
@@ -30,8 +30,8 @@ def test_a_fixed_request_that_wins_is_named():
     live = [req("underfloor_heating.floor_minimum", "fixed", "Floor loops", 42), req("room_thermostat.bedroom", "radiator", "Bedroom")]
     resolved = [Resolved(live[0].source, "fixed", 42), Resolved(live[1].source, "radiator", 40)]
     w = who_wants_heat(live, resolved, ROOMS, S, Command(42, 45, False), enabled=True, linked=True, outdoor=None)
-    assert w["why"] == "Floor loops asks 42 °C, the highest request. Radiator rooms on their own would get the base flow, 40 °C."
-    assert w["rows"][0]["note"] == "asks 42 °C" and w["rows"][0]["highest"] is True
+    assert w["why"] == "Floor loops needs at least 42 °C, the most of any request. Radiator rooms on their own would get the radiator flow, 40 °C."
+    assert w["rows"][0]["note"] == "needs ≥ 42 °C" and w["rows"][0]["highest"] is True
     assert w["rows"][1]["note"] is None and w["rows"][1]["highest"] is False
 
 

@@ -340,13 +340,32 @@ class BoilerCoordinator:
         else:
             self.gap_since = None
         if not self.chart or now - self.chart[-1]["t"] >= 60:
-            self.chart.append({"t": now, "flow": s.flow, "ret": s.ret, "set": asked, "mod": s.modulation,
+            fsup, fret = self._floor()
+            self.chart.append({"t": now, "flow": s.flow, "ret": s.ret, "set": asked, "mod": s.modulation, "fsup": fsup, "fret": fret,
                                "status": s.status, "phase": phase_of(s.status)})
         start = self._detector.feed(Sample(now, s.status, s.modulation, s.flow, asked))
         if start is not None:
             self._day_starts.append(start)
             self.store.add_start(start, now)
         self._keep_day()
+
+    def _floor(self) -> tuple[float | None, float | None]:
+        """Underfloor heating's manifold supply and return, while it is linked (contract: read by unique id)."""
+        link = self.store.links.get("underfloor_heating")
+        if link is None:
+            return None, None
+        from homeassistant.helpers import entity_registry as er
+
+        reg = er.async_get(self.hass)
+        out = []
+        for suffix in ("supply_temperature", "return_temperature"):
+            entity_id = reg.async_get_entity_id("sensor", "underfloor_heating", f"{link.entry_id}_{suffix}")
+            st = self.hass.states.get(entity_id) if entity_id else None
+            try:
+                out.append(float(st.state) if st is not None else None)
+            except ValueError:
+                out.append(None)
+        return out[0], out[1]
 
     def _open_day(self, today: date, fan: int | None, now: float) -> None:
         """Start a day, or pick today back up after a restart from what the store kept."""

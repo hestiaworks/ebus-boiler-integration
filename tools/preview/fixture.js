@@ -12,7 +12,7 @@
     else if (cyc < 20) { status = "S.07"; flow = 43; ret = 35; }
     else if (cyc < 33) { status = "S.08"; flow = 41 - (cyc - 20) * 0.3; ret = 34; }
     if (m % 240 > 228 && m % 240 < 232) { status = "S.14"; mod = 70; }
-    chart.push({ t, flow, ret, set: 42, mod, status, phase: status === "S.14" ? "hot_water" : "heating" });
+    chart.push({ t, flow, ret, fsup: 30 + (cyc < 25 ? 1 : 0), fret: 27.5, set: 42, mod, status, phase: status === "S.14" ? "hot_water" : "heating" });
   }
   const data = {
     now: {
@@ -21,7 +21,7 @@
       flow_target: 42, anti_cycling_left: 0, starts_today: { heating: 11, hot_water: 17, unclassified: 2 }, stale: [],
     },
     control: { state: "controlled", enabled: true, restart: "resume", heating_allowed: true, last_sent_at: now - 12,
-               last_ok_at: now - 12, flow_sent: 42, space_heating_off: false, linked: ["room_thermostat"] },
+               last_ok_at: now - 12, flow_sent: 42, space_heating_off: false, linked: ["room_thermostat", "underfloor_heating"] },
     requests: [
       { source: "room_thermostat.bathroom_floor", kind: "floor", label: "Bathroom floor", reason: "Room Thermostat · keep the floor warm", flow: null, expires_in: 480, winner: false },
       { source: "room_thermostat.bedroom", kind: "radiator", label: "Bedroom", reason: "Room Thermostat · radiators, 0.6 °C below target", flow: 42, expires_in: 420, winner: true },
@@ -31,7 +31,7 @@
       { key: "hot_water_share", severity: "info", title: "Hot water burns are 61 % of starts today", detail: "17 of 28 starts were hot taps (S.14). They are not short cycling and are left out of the heating statistics." },
     ],
     house: { title: "Heating", pill: "Heating", detail: "Bathroom floor and Bedroom are asking for heat; 42 °C is sent." },
-    ufh: null,
+    ufh: { supply: 31.0, return: 28.4, heat_kw: null, pump: null, open: 3, loops: [1, 2, 3, 4, 5, 6].map((n) => ({ n, name: n === 1 ? "Bathroom" : `Loop ${n}`, state: [1, 5, 6].includes(n) ? "open" : "closed", rooms: n === 1 ? ["Bathroom"] : n === 2 ? ["Living room"] : [] })) },
     who: { flow: "40 °C", why: "Radiator rooms get the base flow, 40 °C (Settings → Adaptive flow).", summary: "2 asking, 2 rooms not · sending 40 °C",
       rows: [{ name: "Bedroom Thermostat", source: "radiators", temperature: 19.8, target: 19.5, action: "heating", note: null, highest: false },
              { name: "Office Thermostat", source: "radiators", temperature: 21.1, target: 21, action: "heating", note: null, highest: false },

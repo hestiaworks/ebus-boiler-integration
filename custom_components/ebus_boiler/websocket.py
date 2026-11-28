@@ -77,7 +77,8 @@ def _ufh(hass, runtime) -> dict | None:
     for n in range(1, 7):
         st = state("sensor", f"loop_{n}_valve")
         if st is not None:
-            loops.append({"n": n, "name": st.attributes.get("name") or f"Loop {n}", "state": st.state})
+            loops.append({"n": n, "name": st.attributes.get("name") or f"Loop {n}", "state": st.state,
+                          "rooms": list(st.attributes.get("room_names") or st.attributes.get("rooms") or [])})
     return {
         "supply": number("sensor", "supply_temperature"), "return": number("sensor", "return_temperature"),
         "heat_kw": number("sensor", "heat_output"),
@@ -211,14 +212,15 @@ def _iso(value: str) -> date:
 @websocket_api.async_response
 async def ws_chart(hass, connection, msg) -> None:
     """The temperature chart for the History period, from the recorder."""
-    from .backfill import OLD_CHART_IDS, chart_for_period, chart_step, own_chart_ids
+    from .backfill import OLD_CHART_IDS, chart_for_period, chart_step, floor_chart_ids, own_chart_ids
 
     runtime = _runtime(hass)
     today = dt_util.now().date()
     first, last = sorted((min(msg["start"], today), min(msg["end"], today)))
     start = dt_util.start_of_local_day(first)
     end = min(dt_util.start_of_local_day(last + timedelta(days=1)), dt_util.now())
-    points, step = await chart_for_period(hass, own_chart_ids(hass, runtime.entry.entry_id), OLD_CHART_IDS, start, end)
+    own = {**own_chart_ids(hass, runtime.entry.entry_id), **floor_chart_ids(hass, runtime.store.links)}
+    points, step = await chart_for_period(hass, own, OLD_CHART_IDS, start, end)
     if not points and step == chart_step(1) and last == today:
         points = [p for p in runtime.coordinator.chart if start.timestamp() <= p["t"] <= end.timestamp()]
     connection.send_result(msg["id"], {"start": start.timestamp(), "end": end.timestamp(), "step": step, "points": points})

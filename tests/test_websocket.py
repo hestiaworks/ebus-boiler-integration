@@ -119,7 +119,7 @@ async def test_link_calls_the_other_module(hass, boiler, hass_ws_client):
     hass.services.async_register("room_thermostat", "link", other_link, supports_response=SupportsResponse.ONLY)
     client = await hass_ws_client(hass)
     await ask(client, 1, "link", domain="room_thermostat")
-    assert calls == [{"domain": "ebus_boiler", "entry_id": boiler.entry_id, "version": "0.1.7"}]
+    assert calls == [{"domain": "ebus_boiler", "entry_id": boiler.entry_id, "version": "0.1.8"}]
     assert rt(hass, boiler).store.links["room_thermostat"] == Link("rt-entry", "0.17.0")
 
 
@@ -165,7 +165,7 @@ async def test_subscribe_explains_who_wants_heat(hass, boiler, hass_ws_client):
     await client.receive_json()
     who = (await client.receive_json())["event"]["who"]
     assert who["flow"] == "40 °C"
-    assert who["why"].startswith("Radiator rooms get the base flow")
+    assert who["why"].startswith("Radiator rooms get the radiator flow")
     assert who["rows"][0]["name"] == "Bedroom" and who["rows"][0]["note"] is None
 
 
@@ -279,4 +279,29 @@ async def test_ufh_section_reads_entities_by_unique_id(hass, boiler, hass_ws_cli
     runtime.store.links["underfloor_heating"] = Link("ufh-entry", "0.1.0")
     ufh = await payload(2)
     assert (ufh["supply"], ufh["return"], ufh["pump"], ufh["heat_kw"], ufh["open"]) == (38.4, 31.9, True, 2.1, 3)
-    assert ufh["loops"][0] == {"n": 1, "name": "Loop 1", "state": "open"}
+    assert ufh["loops"][0] == {"n": 1, "name": "Loop 1", "state": "open", "rooms": []}
+
+
+async def test_ufh_loops_carry_room_names_and_chart_has_floor_lines(hass, boiler, hass_ws_client):
+    import time
+
+    runtime = rt(hass, boiler)
+    reg = er.async_get(hass)
+
+    def entity(domain, suffix, state, attrs=None):
+        e = reg.async_get_or_create(domain, "underfloor_heating", f"ufh-entry_{suffix}", suggested_object_id=f"ufh_{suffix}")
+        hass.states.async_set(e.entity_id, state, attrs or {})
+
+    entity("sensor", "supply_temperature", "31.0")
+    entity("sensor", "return_temperature", "28.4")
+    entity("sensor", "loop_1_valve", "open", {"name": "Bathroom", "rooms": ["bathroom"], "room_names": ["Bathroom"]})
+    runtime.store.links["underfloor_heating"] = Link("ufh-entry", "0.2.3")
+    client = await hass_ws_client(hass)
+    await client.send_json({"id": 1, "type": "ebus_boiler/subscribe"})
+    await client.receive_json()
+    ufh = (await client.receive_json())["event"]["ufh"]
+    assert ufh["loops"][0]["rooms"] == ["Bathroom"]
+    c = runtime.coordinator
+    c.chart.clear()
+    await c.async_fast_tick(time.time())
+    assert c.chart[-1]["fsup"] == 31.0 and c.chart[-1]["fret"] == 28.4

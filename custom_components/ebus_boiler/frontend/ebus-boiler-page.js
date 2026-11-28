@@ -305,6 +305,12 @@ main{padding-bottom:calc(40px + env(safe-area-inset-bottom, 0px))}
 .day.takeover{box-shadow:-1px 0 0 0 var(--accent-ink)}
 .empty{padding:20px 16px;color:var(--muted)}
 @container page (max-width:760px){.bc-xax span.alt{display:none}.row.ref > .grow{flex:1 1 0}}
+.askrow{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.ask{display:inline-flex;align-items:center;height:24px;padding:0 10px;border-radius:2px;background:var(--wash);color:var(--accent-ink);font:600 13px/1 Barlow,sans-serif}
+.ask.none{background:var(--raised);color:var(--muted)}
+.loops .lt{width:28px;height:28px;display:flex;align-items:center;justify-content:center;border:0;border-radius:2px;font:500 12px/1 'Roboto Mono',monospace;background:var(--raised);color:var(--muted);cursor:pointer}
+.loops .lt.open{background:var(--c-return);color:#0E1012}
+.loops .info-wrap{margin-left:0}
 .hatched{background-image:repeating-linear-gradient(45deg,transparent 0 3px,rgba(255,255,255,.18) 3px 5px)}
 .pbar{gap:10px}
 .pgroup{position:relative;display:inline-flex;gap:4px;align-items:center;min-width:0}
@@ -799,7 +805,7 @@ class EbusBoilerPage extends HTMLElement {
     const total = t.heating + t.hot_water + t.unclassified;
     sections.push(`<section><div class="sl">Boiler now</div><div class="grid g4">
       <div class="cell"><span class="lbl">State</span><span class="big codeline">${esc(st?.code || "—")}${st ? this._info("state", st.code + " · " + st.label, st.explain) : ""}</span><span class="small">${esc(st?.label || "No reading yet")}</span></div>
-      <div class="cell"><span class="lbl">Flow</span><span class="big">${f1(n.flow)}<span class="unit">°C</span></span><span class="small">${asked != null ? `asked ${Math.round(asked)} · delivered ${f1(n.flow)} · gap ${f1(gap)} °C` : ""}</span></div>
+      <div class="cell"><span class="lbl">Flow</span><span class="big">${f1(n.flow)}<span class="unit">°C</span></span><span class="askrow">${asked != null ? `<span class="ask">Asked ${Math.round(asked)} °C</span><span class="small">gap ${f1(gap)} °C</span>` : `<span class="ask none">Nothing asked</span>`}</span></div>
       <div class="cell"><span class="lbl">Return</span><span class="big">${f1(n.return)}<span class="unit">°C</span></span><span class="small">${n.flow != null && n.return != null ? `Δ ${f1(n.flow - n.return)} °C across the boiler` : ""}</span></div>
       <div class="cell"><span class="lbl">Burner</span><span class="big">${n.flame ? Math.round(n.modulation || 0) : 0}<span class="unit">%</span></span>
         <div class="meter"><div style="width:${n.flame ? Math.round(n.modulation || 0) : 0}%"></div></div><span class="small">${n.flame ? "Burning" : "Off"}</span>
@@ -816,7 +822,13 @@ class EbusBoilerPage extends HTMLElement {
       <div class="cell"><span class="lbl">Manifold supply</span><span class="read">${f1(u.supply)}<span class="unit">°C</span></span><span class="small">after the mixing valve</span></div>
       <div class="cell"><span class="lbl">Manifold return</span><span class="read">${f1(u.return)}<span class="unit">°C</span></span><span class="small">${u.supply != null && u.return != null ? "Δ " + f1(u.supply - u.return) : ""}${u.heat_kw ? " · ≈ " + f1(u.heat_kw) + " kW" : ""}</span></div>
       <div class="cell"><span class="lbl">Manifold pump</span><span class="read">${u.pump == null ? "—" : u.pump ? "On" : "Off"}</span><span class="small">${u.pump == null ? "not controlled by Underfloor heating" : ""}</span></div>
-      <div class="cell"><span class="lbl">Loops open</span><div class="loops">${u.loops.map((l) => `<div class="${l.state === "open" || l.state === "opening" ? "open" : ""}" title="${esc(l.name)} · ${esc(l.state)}">${l.n}</div>`).join("")}</div><span class="small">${u.open} of ${u.loops.length}</span></div></div>` : "";
+      <div class="cell"><span class="lbl">Loops open</span><div class="loops">${u.loops.map((l) => {
+        const open = l.state === "open" || l.state === "opening", id = "loop-" + l.n;
+        const label = /^loop\s*\d+$/i.test(l.name) ? `Loop ${l.n}` : `Loop ${l.n} · ${l.name}`;
+        const text = `${l.state[0].toUpperCase() + l.state.slice(1)}${l.rooms.length ? " · heats " + l.rooms.join(", ") : " · not assigned to a room yet"}. Set in Underfloor heating.`;
+        return `<span class="info-wrap"><button class="lt${open ? " open" : ""}" data-act="info" data-v="${id}" aria-label="${esc(label)}">${l.n}</button>${
+          this._s.openInfo === id ? `<div class="dd-scrim" data-act="close"></div><div class="info-pop" role="dialog"><b>${esc(label)}</b>${esc(text)}</div>` : ""}</span>`;
+      }).join("")}</div><span class="small">${u.open} of ${u.loops.length}</span></div></div>` : "";
     sections.push(`<section><div class="sl">From Underfloor heating</div>${u
       ? ufhCells : this._notLinked("Link Underfloor heating to see the manifold temperatures, open loops and its pump here.", "underfloor_heating")}</section>`);
 
@@ -869,14 +881,15 @@ class EbusBoilerPage extends HTMLElement {
     const t0 = now - span * 60;
     const multiDay = maxSpan > 1440;
     const when = (t) => (multiDay ? new Date(t * 1000).toLocaleDateString([], { weekday: "short", day: "numeric" }) + " " : "") + hhmm(t);
-    const A = { flow: [], ret: [], set: [], mod: [], stat: [], phase: [] };
+    const A = { flow: [], ret: [], set: [], mod: [], stat: [], phase: [], fsup: [], fret: [] };
     for (const p of points || []) {
       const m = Math.ceil((p.t - t0) / (step * 60)) - 1;
       if (m < 0 || m >= n) continue;
-      A.flow[m] = p.flow; A.ret[m] = p.ret; A.set[m] = p.set; A.stat[m] = p.status;
+      A.flow[m] = p.flow; A.ret[m] = p.ret; A.set[m] = p.set; A.stat[m] = p.status; A.fsup[m] = p.fsup; A.fret[m] = p.fret;
       const ph = BURNING[p.status] || null;
       A.phase[m] = ph; A.mod[m] = ph ? Math.round(p.mod || 0) : 0;
     }
+    const hasFloor = A.fsup.some((v) => v != null) || A.fret.some((v) => v != null);
     const filled = A.stat.filter(Boolean).length;
     const atEarliest = view.off >= maxSpan - span - 0.5, atLatest = view.off <= 0.5;
     const nav = `<div class="seg zoom" role="group" aria-label="Move and zoom the chart">
@@ -901,7 +914,7 @@ class EbusBoilerPage extends HTMLElement {
       return d.trim();
     };
     let lo = 99, hi = 0;
-    for (const a of [A.flow, A.ret, A.set]) for (const v of a) if (v != null) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+    for (const a of hasFloor && !hidden.has("floor") ? [A.flow, A.ret, A.set, A.fsup, A.fret] : [A.flow, A.ret, A.set]) for (const v of a) if (v != null) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
     lo = Math.floor((lo - 1) / 2) * 2; hi = Math.ceil((hi + 1) / 2) * 2;
     const wStep = hi - lo <= 10 ? 2 : hi - lo <= 20 ? 4 : 5;
     const yw = scale(lo, hi, 140);
@@ -1003,6 +1016,8 @@ class EbusBoilerPage extends HTMLElement {
             <path d="${path(A.set, yw)}" fill="none" stroke-opacity="${vis("set")}" stroke="var(--c-set)" stroke-width="1.25" stroke-dasharray="5 4" vector-effect="non-scaling-stroke"></path>
             <path d="${path(A.ret, yw)}" fill="none" stroke-opacity="${vis("ret")}" stroke="var(--c-return)" stroke-width="1.75" stroke-linejoin="round" vector-effect="non-scaling-stroke"></path>
             <path d="${path(A.flow, yw)}" fill="none" stroke-opacity="${vis("flow")}" stroke="var(--c-flow)" stroke-width="1.75" stroke-linejoin="round" vector-effect="non-scaling-stroke"></path>
+            ${hasFloor ? `<path d="${path(A.fsup, yw)}" fill="none" stroke-opacity="${vis("floor")}" stroke="var(--c-fsup)" stroke-width="1.5" stroke-linejoin="round" vector-effect="non-scaling-stroke"></path>
+            <path d="${path(A.fret, yw)}" fill="none" stroke-opacity="${vis("floor")}" stroke="var(--c-fret)" stroke-width="1.5" stroke-linejoin="round" vector-effect="non-scaling-stroke"></path>` : ""}
           </svg>
         </div>
         ${hidden.has("burner") ? "" : `<div class="bc-pt">Burner · % of max power</div>
@@ -1022,6 +1037,7 @@ class EbusBoilerPage extends HTMLElement {
         ${chip("flow", "Flow", '<i class="sw" style="background:var(--c-flow)"></i>')}
         ${chip("ret", "Return", '<i class="sw" style="background:var(--c-return)"></i>')}
         ${chip("set", "Setpoint sent", '<i class="sw dash"></i>')}
+        ${hasFloor ? chip("floor", "Floor supply / return", '<i class="sw" style="background:var(--c-fsup)"></i><i class="sw" style="background:var(--c-fret)"></i>') : ""}
         ${chip("burner", "Burner: heating · hot water · pause", '<i class="sw box" style="background:var(--c-flame)"></i><i class="sw box" style="background:var(--c-hw)"></i><i class="sw box tint"></i>')}
         ${chip("events", "Events", '<i class="sw dia" style="background:var(--muted)"></i>')}
         <span class="charthint">${view.off || view.span !== fullSpan ? `<button class="btn sm quiet" data-act="chart-reset" data-v="${key}">${opt.reset || "Back to latest"}</button>` : "‹ › to move, − + to zoom · or drag the chart"}</span>
@@ -1377,20 +1393,20 @@ class EbusBoilerPage extends HTMLElement {
         <div class="form">
           ${field("flow_low", "Lowest flow temperature", "°C", "Never sent lower, even if every request is lower.")}
           ${field("flow_high", "Highest flow temperature", "°C", "The boiler itself stops at 75 °C (d.71).")}
+          ${field("adaptive.base", "Radiator flow", "°C", "What a radiator room gets when it wants heat. Adaptive flow and the weather curve start from here.")}
           ${field("flow_unlinked", "Flow temperature when no module is linked", "°C", "", "Default flow temperature")}
           ${field("hot_water", "Hot water", "°C", "35–55 °C, the boiler's range.", "Hot water temperature")}
-        </div></div></section>
+        </div>
+        <div class="row tall"><div class="grow"><div>Start from a weather curve</div><div class="sub">Optional. Picks the radiator flow from the outdoor average instead of a fixed 40 °C: 40 °C at +10 °C outside, rising to 50 °C at −10 °C.</div></div>${check("adaptive.weather_curve", adaptive.weather_curve, "Weather curve")}</div></div></section>
       <section><div class="sl">Adaptive flow <span class="est">— off by default</span></div><div class="band">
-        <div class="row tall"><div class="grow"><div>Raise a radiator request when a room heats too slowly</div><div class="sub">Each radiator room starts at the base flow and adds a step while it warms slower than the threshold. The boiler still takes the highest request. Steps come back down once the room is close to target.</div></div>${check("adaptive.enabled", adaptive.enabled, "Adaptive flow")}</div>
+        <div class="row tall"><div class="grow"><div>Raise a radiator request when a room heats too slowly</div><div class="sub">Each radiator room starts at the radiator flow and adds a step while it warms slower than the threshold. The boiler still takes the highest request. Steps come back down once the room is close to target.</div></div>${check("adaptive.enabled", adaptive.enabled, "Adaptive flow")}</div>
         <div class="form${adaptive.enabled ? "" : " dim"}">
-          ${field("adaptive.base", "Base flow", "°C", "Where every radiator request starts.")}
           ${field("adaptive.step", "Step", "°C", "Added each time the room is too slow.")}
           ${field("adaptive.too_slow", "Too slow below", "°C/h over 45 min", "Heating rate measured by Room Thermostat.")}
           ${field("adaptive.wait_min", "Wait between steps", "min", "Gives the radiators time to respond.")}
           ${field("adaptive.ceiling", "Ceiling", "°C", "Never raised above this.")}
           ${field("adaptive.back_within", "Step back down within", "°C of target", "One step down per wait period.")}
         </div>
-        <div class="row tall"><div class="grow"><div>Start from a weather curve</div><div class="sub">Optional. Picks the base flow from the outdoor average instead of a fixed 40 °C: 40 °C at +10 °C outside, rising to 50 °C at −10 °C.</div></div>${check("adaptive.weather_curve", adaptive.weather_curve, "Weather curve")}</div>
       </div></section>
       <section><div class="sl">Linked modules</div><div class="band">
         ${linkRow("room_thermostat", "Room Thermostat", "Rooms send heat requests to this boiler.")}

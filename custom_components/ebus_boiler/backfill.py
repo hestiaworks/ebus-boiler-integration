@@ -162,7 +162,7 @@ async def import_csv(hass: HomeAssistant, store: BoilerStore, path: str) -> int:
 # The chart keeps one point a minute in memory, so a restart would leave it
 # empty. It is refilled from this module's own sensors in the recorder.
 
-CHART_KEYS = ("flow", "ret", "status", "mod", "set")
+CHART_KEYS = ("flow", "ret", "status", "mod", "set", "fsup", "fret")
 # Before this module took over, boiler_test recorded the same readings.
 OLD_CHART_IDS = {"flow": "sensor.boiler_test_flow_temperature_measured", "ret": "sensor.boiler_test_return_temperature",
                  "status": STATUS, "mod": MODULATION, "set": "number.boiler_test_flow_temperature"}
@@ -177,6 +177,18 @@ def own_chart_ids(hass: HomeAssistant, entry_id: str) -> dict[str, str | None]:
 
     reg = er.async_get(hass)
     return {key: reg.async_get_entity_id("sensor", DOMAIN, f"{entry_id}_{suffix}") for key, suffix in OWN_CHART_SUFFIXES}
+
+
+def floor_chart_ids(hass: HomeAssistant, links: dict) -> dict[str, str | None]:
+    """Underfloor heating's manifold supply and return, while it is linked (by unique id)."""
+    link = links.get("underfloor_heating")
+    if link is None:
+        return {}
+    from homeassistant.helpers import entity_registry as er
+
+    reg = er.async_get(hass)
+    return {key: reg.async_get_entity_id("sensor", "underfloor_heating", f"{link.entry_id}_{suffix}")
+            for key, suffix in (("fsup", "supply_temperature"), ("fret", "return_temperature"))}
 
 
 def chart_step(minutes: float) -> int:
@@ -194,7 +206,7 @@ def _bucket(group: list[dict], t: float) -> dict:
     burning = [p for p in group if p["status"] and is_burning(p["status"])]
     pick = burning[0] if burning else group[-1]
     mods = [p["mod"] for p in burning if isinstance(p.get("mod"), (int, float))]
-    return {"t": t, "flow": mean("flow"), "ret": mean("ret"), "set": group[-1]["set"],
+    return {"t": t, "flow": mean("flow"), "ret": mean("ret"), "fsup": mean("fsup"), "fret": mean("fret"), "set": group[-1]["set"],
             "mod": max(mods) if mods else group[-1]["mod"], "status": pick["status"], "phase": pick["phase"]}
 
 
@@ -217,7 +229,7 @@ def chart_points(series: dict[str, list[tuple[float, object]]], end: float, minu
         if t < first:
             continue
         status = cur.get("status")
-        out.append({"t": t, "flow": cur.get("flow"), "ret": cur.get("ret"), "set": cur.get("set"),
+        out.append({"t": t, "flow": cur.get("flow"), "ret": cur.get("ret"), "fsup": cur.get("fsup"), "fret": cur.get("fret"), "set": cur.get("set"),
                     "mod": cur.get("mod"), "status": status, "phase": phase_of(status) if status else None})
     if step <= 1:
         return out

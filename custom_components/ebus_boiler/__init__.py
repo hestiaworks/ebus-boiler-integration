@@ -66,9 +66,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def refill_chart() -> None:
         # The Now chart lives in memory; after a restart, rebuild it from our own sensors.
-        from .backfill import chart_from_history, own_chart_ids
+        from .backfill import chart_from_history, floor_chart_ids, own_chart_ids
 
-        points = await chart_from_history(hass, own_chart_ids(hass, entry.entry_id))
+        points = await chart_from_history(hass, {**own_chart_ids(hass, entry.entry_id), **floor_chart_ids(hass, store.links)})
         if points and len(coordinator.chart) < len(points):
             live = list(coordinator.chart)
             coordinator.chart.clear()
