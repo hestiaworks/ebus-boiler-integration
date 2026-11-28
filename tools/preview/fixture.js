@@ -61,7 +61,7 @@
     diagnostic: { "d.02": { label: "Max anti-cycling pause", explain: "Longest pause before the burner may relight." }, "d.01": { label: "Pump overrun after heating", explain: "Minutes." }, "d.71": { label: "Max heating flow", explain: "30-75 °C." }, "d.88": { label: "Hot water start flow", explain: "0 = 1.5 l/min." }, "d.14": { label: "Pump mode", explain: "0 = auto." }, "d.17": { label: "Control on flow or return", explain: "0 = flow." } } };
   window.PREVIEW_ANSWERS = { "ebus_boiler/history": history };
   window.PREVIEW_HASS = {
-    connection: { subscribeMessage: async (cb) => { setTimeout(() => cb(data), 0); return () => {}; } },
+    connection: { subscribeMessage: async (cb) => { window.__push = () => cb({ ...data, now: { ...data.now, flow: data.now.flow + Math.random() } }); setTimeout(() => cb(data), 0); return () => {}; } },
     callWS: async (msg) => (msg.type === "ebus_boiler/codes" ? codes : msg.type === "ebus_boiler/settings/get" ? settings : window.PREVIEW_ANSWERS?.[msg.type] ?? {}),
   };
 })();

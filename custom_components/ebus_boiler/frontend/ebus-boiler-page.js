@@ -279,7 +279,26 @@ section{min-width:0}
 }
 
 :host{display:block;height:100%}
-.bp{min-height:100%}
+.bp{min-height:100%;overflow-x:clip}
+.appbar{min-height:calc(56px + env(safe-area-inset-top, 0px));padding-top:env(safe-area-inset-top, 0px)}
+main{padding-bottom:calc(40px + env(safe-area-inset-bottom, 0px))}
+.info-pop.r{left:auto;right:-8px}
+.tog{flex:none;display:inline-flex;align-items:center;gap:10px;background:none;border:0;padding:0;cursor:pointer;color:var(--ink);font:600 13px/1 Barlow}
+.tog .track{position:relative;width:44px;height:26px;border-radius:13px;background:var(--raised);border:1px solid var(--line);transition:background .15s}
+.tog .track::after{content:"";position:absolute;top:2px;left:2px;width:20px;height:20px;border-radius:50%;background:var(--muted);transition:transform .15s,background .15s}
+.tog.on .track{background:var(--accent);border-color:var(--accent)}
+.tog.on .track::after{transform:translateX(18px);background:var(--on-accent)}
+.tog:focus-visible .track{outline:2px solid var(--accent);outline-offset:2px}
+.confirm{display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:14px 20px;background:var(--wash)}
+.confirm .grow{flex:1 1 220px}
+.cmpnote{margin:-8px 0 0;max-width:760px}
+.charthint{color:var(--muted);font:400 12px/1.4 Barlow;margin-left:auto}
+.bc-stack{touch-action:pan-y;cursor:grab}
+.bc-stack.dragging{cursor:grabbing}
+.daysscroll{overflow-x:auto;-webkit-overflow-scrolling:touch}
+.daysscroll .chart{min-width:calc(var(--n) * 30px)}
+.day.est .stack{opacity:.45}
+.day.takeover{box-shadow:-1px 0 0 0 var(--accent-ink)}
 .empty{padding:20px 16px;color:var(--muted)}
 @container page (max-width:760px){.bc-xax span.alt{display:none}.row.ref > .grow{flex:1 1 0}}
 .hatched{background-image:repeating-linear-gradient(45deg,transparent 0 3px,rgba(255,255,255,.18) 3px 5px)}
@@ -307,6 +326,45 @@ const CONTROL = {
   falling_back: ["Falling back", "status waiting", "No command for a while", "ebusd is not answering. The boiler returns to its own settings about 15 min after the last command."],
 };
 
+// Make `target`'s children look like `source`'s, touching only what differs.
+// Nodes are matched by position; a focused input keeps what is being typed.
+function morphChildren(target, source) {
+  const a = Array.from(target.childNodes);
+  const b = Array.from(source.childNodes);
+  for (let i = 0; i < b.length; i++) {
+    if (!a[i]) { target.appendChild(b[i].cloneNode(true)); continue; }
+    morphNode(a[i], b[i]);
+  }
+  for (let i = a.length - 1; i >= b.length; i--) target.removeChild(a[i]);
+}
+
+function morphNode(old, fresh) {
+  if (old.nodeType !== fresh.nodeType || old.nodeName !== fresh.nodeName) {
+    old.replaceWith(fresh.cloneNode(true));
+    return;
+  }
+  if (old.nodeType === Node.TEXT_NODE || old.nodeType === Node.COMMENT_NODE) {
+    if (old.nodeValue !== fresh.nodeValue) old.nodeValue = fresh.nodeValue;
+    return;
+  }
+  if (old.nodeType !== Node.ELEMENT_NODE) return;
+  const focused = old === old.getRootNode().activeElement && (old.tagName === "INPUT" || old.tagName === "SELECT");
+  for (const { name } of Array.from(old.attributes)) if (!fresh.hasAttribute(name)) old.removeAttribute(name);
+  for (const { name, value } of Array.from(fresh.attributes)) {
+    if (focused && name === "value") continue;
+    if (old.getAttribute(name) !== value) old.setAttribute(name, value);
+  }
+  if (old.tagName === "INPUT" && !focused) {
+    if (old.type === "checkbox") old.checked = fresh.hasAttribute("checked");
+    else if (fresh.hasAttribute("value") && old.value !== fresh.getAttribute("value")) old.value = fresh.getAttribute("value");
+  }
+  if (old.tagName === "STYLE") {
+    if (old.textContent !== fresh.textContent) old.textContent = fresh.textContent;
+    return;
+  }
+  morphChildren(old, fresh);
+}
+
 class EbusBoilerPage extends HTMLElement {
   constructor() {
     super();
@@ -318,7 +376,20 @@ class EbusBoilerPage extends HTMLElement {
     this._draft = null;
     this._codes = null;
     this._error = null;
-    this._root.addEventListener("click", (e) => this._click(e));
+    this._views = {};
+    this._root.addEventListener("click", (e) => {
+      if (this._dragMoved) { this._dragMoved = false; e.preventDefault(); return; } // a drag is not a tap
+      this._click(e);
+    });
+    this._root.addEventListener("pointerdown", (e) => this._chartDown(e));
+    this._root.addEventListener("pointermove", (e) => this._chartMove(e));
+    this._root.addEventListener("pointerup", (e) => this._chartUp(e));
+    this._root.addEventListener("pointercancel", (e) => this._chartUp(e));
+    this._root.addEventListener("wheel", (e) => this._chartWheel(e), { passive: false });
+    this._root.addEventListener("dblclick", (e) => {
+      const stack = e.target.closest("[data-chart]");
+      if (stack) { delete this._views[stack.dataset.chart]; this._html = null; this._render(); }
+    });
     this._root.addEventListener("input", (e) => this._input(e));
     this._root.addEventListener("change", (e) => this._input(e));
   }
@@ -397,6 +468,78 @@ class EbusBoilerPage extends HTMLElement {
     }
   }
 
+  // ---- chart gestures: drag to move, pinch / Ctrl+scroll to zoom ----------
+
+  _viewOf(stack) {
+    const key = stack.dataset.chart;
+    return this._views[key] || (this._views[key] = { span: Number(stack.dataset.full), off: 0 });
+  }
+
+  _clampView(view) {
+    view.span = Math.min(Math.max(view.span, 30), 1440);
+    view.off = Math.min(Math.max(view.off, 0), 1440 - view.span);
+  }
+
+  _chartDown(e) {
+    const stack = e.target.closest("[data-chart]");
+    if (!stack) return;
+    if (!this._gesture || this._gesture.stack.dataset.chart !== stack.dataset.chart) {
+      this._gesture = { key: stack.dataset.chart, stack, pointers: new Map() };
+    }
+    const g = this._gesture;
+    g.pointers.set(e.pointerId, { x: e.clientX, x0: e.clientX });
+    const view = this._viewOf(stack);
+    g.start = { span: view.span, off: view.off, width: stack.getBoundingClientRect().width || 1 };
+    for (const p of g.pointers.values()) p.x0 = p.x;
+    if (g.pointers.size === 2) {
+      const [p, q] = [...g.pointers.values()];
+      g.pinch0 = Math.abs(p.x - q.x) || 1;
+    }
+    this._dragMoved = false;
+  }
+
+  _chartMove(e) {
+    const g = this._gesture;
+    if (!g || !g.pointers.has(e.pointerId)) return;
+    g.pointers.get(e.pointerId).x = e.clientX;
+    const stack = this._root.querySelector(`[data-chart="${g.key}"]`) || g.stack;
+    const view = this._viewOf(stack);
+    if (g.pointers.size === 1) {
+      const dx = e.clientX - g.pointers.get(e.pointerId).x0;
+      if (Math.abs(dx) < 6 && !this._dragMoved) return;
+      this._dragMoved = true;
+      stack.classList.add("dragging");
+      view.span = g.start.span;
+      view.off = g.start.off + (dx / g.start.width) * g.start.span; // drag right = back in time
+    } else if (g.pointers.size === 2 && g.pinch0) {
+      const [p, q] = [...g.pointers.values()];
+      this._dragMoved = true;
+      view.span = g.start.span * (g.pinch0 / (Math.abs(p.x - q.x) || 1));
+    }
+    this._clampView(view);
+    this._frame ||= requestAnimationFrame(() => { this._frame = null; this._render(); });
+  }
+
+  _chartUp(e) {
+    const g = this._gesture;
+    if (!g) return;
+    g.pointers.delete(e.pointerId);
+    if (!g.pointers.size) {
+      this._root.querySelector(`[data-chart="${g.key}"]`)?.classList.remove("dragging");
+      this._gesture = null;
+    }
+  }
+
+  _chartWheel(e) {
+    const stack = e.target.closest("[data-chart]");
+    if (!stack || !(e.ctrlKey || e.metaKey)) return; // plain scrolling keeps scrolling the page
+    e.preventDefault();
+    const view = this._viewOf(stack);
+    view.span *= e.deltaY > 0 ? 1.15 : 1 / 1.15;
+    this._clampView(view);
+    this._render();
+  }
+
   // ---- events ---------------------------------------------------------
 
   _click(e) {
@@ -411,7 +554,8 @@ class EbusBoilerPage extends HTMLElement {
       const h = this._s.hidden;
       h.has(v) ? h.delete(v) : h.add(v);
       this._render();
-    } else if (act === "now-range") this._set({ nowRange: v, cross: null });
+    } else if (act === "now-range") { delete this._views.now; this._set({ nowRange: v, cross: null }); }
+    else if (act === "chart-reset") { delete this._views[v]; this._set({ cross: null }); }
     else if (act === "cross") this._set({ cross: this._s.cross === Number(v) ? null : Number(v) });
     else if (act === "link") this._ws({ type: "ebus_boiler/link", domain: v });
     else if (act === "unlink") this._ws({ type: "ebus_boiler/unlink", domain: v });
@@ -419,7 +563,11 @@ class EbusBoilerPage extends HTMLElement {
     else if (act === "compare") this._set({ compare: v });
     else if (act === "ref") this._set({ ref: v });
     else if (act === "all-log") this._set({ allLog: !this._s.allLog });
-    else if (act === "control") this._ws({ type: "ebus_boiler/control", enabled: v === "on" }).then(() => this._render());
+    else if (act === "control") { this._s.confirmOff = false; this._ws({ type: "ebus_boiler/control", enabled: v === "on" }).then(() => this._render()); }
+    else if (act === "control-ask-off") this._set({ confirmOff: true });
+    else if (act === "control-keep") this._set({ confirmOff: false });
+    else if (act === "idle" && this._draft) { this._draft.space_off_when_idle = v === "true"; this._render(); }
+    else if (act === "draft-toggle" && this._draft) { const [a, b] = v.split("."); this._draft[a][b] = !this._draft[a][b]; this._render(); }
     else if (act === "restart" && this._draft) { this._draft.restart = v; this._render(); }
     else if (act === "revert") { this._draft = JSON.parse(JSON.stringify(this._settings)); this._error = null; this._render(); }
     else if (act === "save") this._save();
@@ -466,8 +614,30 @@ class EbusBoilerPage extends HTMLElement {
     const body = !this._data && !this._error
       ? `<main><div class="empty">Connecting to the boiler…</div></main>`
       : tab === "Now" ? this._now() : tab === "History" ? this._historyTab() : this._settingsTab();
-    this._root.innerHTML = `<style>${STYLES}</style><div class="bp">${this._appbar()}${this._tabs()}${
+    const html = `<style>${STYLES}</style><div class="bp">${this._appbar()}${this._tabs()}${
       this._error ? `<div class="notice error" role="alert">${esc(this._error)}</div>` : ""}${body}</div>`;
+    if (html === this._html) return;
+    this._html = html;
+    if (!this._root.firstChild) {
+      this._root.innerHTML = html;
+    } else {
+      // Patch in place: only what changed is touched, so the page never jumps to
+      // the top and no control is swapped under a finger mid-tap.
+      const next = document.createElement("template");
+      next.innerHTML = html;
+      morphChildren(this._root, next.content);
+    }
+    this._placePopovers();
+  }
+
+  _placePopovers() {
+    // An (i) bubble near the right edge opens leftwards, so it never leaves the screen.
+    const vw = window.innerWidth || document.documentElement.clientWidth;
+    for (const pop of this._root.querySelectorAll(".info-pop")) {
+      pop.classList.remove("r");
+      const box = pop.getBoundingClientRect();
+      if (box.right > vw - 8) pop.classList.add("r");
+    }
   }
 
   _appbar() {
@@ -556,16 +726,18 @@ class EbusBoilerPage extends HTMLElement {
         `<div class="row tall"><span class="${SEV[p.severity][0]}">${SEV[p.severity][1]}</span><div class="grow"><div>${esc(p.title)}</div><div class="sub">${esc(p.detail)}</div></div></div>`).join("")}</div></section>`);
     }
 
-    sections.push(`<section><div class="sl">Last ${this._s.nowRange === "6h" ? "6" : "24"} hours</div><div class="band">${this._chart(d.chart, d.log, this._s.nowRange === "6h" ? 360 : 1440, true)}</div></section>`);
+    sections.push(`<section><div class="sl">Last ${this._s.nowRange === "6h" ? "6" : "24"} hours</div><div class="band">${this._chart(d.chart, d.log, this._s.nowRange === "6h" ? 360 : 1440, true, "now")}</div></section>`);
 
     return `<main>${sections.join("")}</main>`;
   }
 
   // ---- the chart (canvas "bchart", fed with real minutes) ---------------
 
-  _chart(points, log, span, withRange) {
+  _chart(points, log, fullSpan, withRange, key) {
     const hidden = this._s.hidden;
-    const now = Date.now() / 1000;
+    const view = this._views[key] || { span: fullSpan, off: 0 };
+    const span = Math.round(Math.min(Math.max(view.span, 30), 1440));
+    const now = Date.now() / 1000 - view.off * 60; // the right edge of the window
     const t0 = now - span * 60;
     const A = { flow: [], ret: [], set: [], mod: [], stat: [], phase: [] };
     for (const p of points || []) {
@@ -669,7 +841,7 @@ class EbusBoilerPage extends HTMLElement {
 
     const chip = (k, label, swatch) => `<button class="lg${hidden.has(k) ? " off" : ""}" aria-pressed="${!hidden.has(k)}" data-act="series" data-v="${k}">${swatch}${label}</button>`;
     return `<div class="bc">${top}${read}
-      <div class="bc-stack">
+      <div class="bc-stack" data-chart="${key}" data-span="${span}" data-full="${fullSpan}">
         <div class="bc-pt">Boiler water · °C</div>
         <div class="bc-p" style="height:140px">
           ${ticks.map((t) => `<div class="ylab" style="top:${((t.y / 140) * 100).toFixed(2)}%">${t.v}°</div>`).join("")}
@@ -700,6 +872,7 @@ class EbusBoilerPage extends HTMLElement {
         ${chip("set", "Setpoint sent", '<i class="sw dash"></i>')}
         ${chip("burner", "Burner: heating · hot water · pause", '<i class="sw box" style="background:var(--c-flame)"></i><i class="sw box" style="background:var(--c-hw)"></i><i class="sw box tint"></i>')}
         ${chip("events", "Events", '<i class="sw dia" style="background:var(--muted)"></i>')}
+        <span class="charthint">${view.off || view.span !== fullSpan ? `<button class="btn sm quiet" data-act="chart-reset" data-v="${key}">Back to latest</button>` : "Drag to move · pinch or Ctrl + scroll to zoom · double-tap to reset"}</span>
       </div>`;
   }
 
@@ -717,15 +890,23 @@ class EbusBoilerPage extends HTMLElement {
   _historyTab() {
     const h = this._history;
     const ranges = [["24h", "24 h"], ["7d", "7 d"], ["30d", "30 d"]];
-    const cmpOpts = [["default", "Before this module, then previous"], ["before_module", "Before this module ≈"], ["previous", "Previous period"], ["none", "No comparison"]];
+    const nDays = { "24h": 1, "7d": 7, "30d": 30 }[this._s.range] || 7;
+    const cmpOpts = [["default", ""], ["before_module", "Before this module"], ["previous", nDays === 1 ? "Day before" : `Previous ${nDays} days`], ["none", "Nothing"]];
     const toolbar = `<div class="toolbar"><div class="seg" role="group" aria-label="Range">${ranges.map(([v, l]) =>
       `<button class="${v === this._s.range ? "on" : ""}" data-act="range" data-v="${v}">${l}</button>`).join("")}</div><span class="spacer"></span>
-      <div class="seg" role="group" aria-label="Compare with">${cmpOpts.slice(1).map(([v, l]) =>
+      <span class="small">Compare with</span><div class="seg" role="group" aria-label="Compare with">${cmpOpts.slice(1).map(([v, l]) =>
         `<button class="${(this._s.compare === v || (this._s.compare === "default" && h?.compare === v)) ? "on" : ""}" data-act="compare" data-v="${v}">${l}</button>`).join("")}</div></div>`;
     if (!h) return `<main>${toolbar}<div class="empty">Loading history…</div></main>`;
+    const tkIso = h.takeover_at ? new Date(h.takeover_at * 1000).toISOString().slice(0, 10) : null;
     const fmtD = (iso) => new Date(iso + "T12:00").toLocaleDateString([], { day: "numeric", month: "short" });
     const period = h.range[0] === h.range[1] ? fmtD(h.range[0]) : `${fmtD(h.range[0])} – ${fmtD(h.range[1])}`;
-    const cmpName = { before_module: "before this module (≈)", previous: "the previous period" }[h.compare];
+    const cmpName = { before_module: "before this module (≈)", previous: nDays === 1 ? "the day before" : `the previous ${nDays} days` }[h.compare];
+    const tk = h.takeover_at ? new Date(h.takeover_at * 1000) : null;
+    const tkDay = tk ? tk.toLocaleDateString([], { day: "numeric", month: "short" }) : "";
+    const cmpNote = h.compare === "before_module"
+      ? `Before this module = the boiler_test weeks, 17 Oct – ${tkDay || "the takeover"}, averaged. Estimated from once-a-minute readings, which miss short burns, so treat it as rough. Lighter bars below are estimated days.`
+      : h.compare === "previous" ? `${cmpName[0].toUpperCase() + cmpName.slice(1)} = the same number of days just before this range.`
+        : "No comparison: the numbers below are this period only.";
     const k = h.kpis, b = h.base_kpis;
     const pct = (cur, was) => (cur == null || !was ? "" : `${cur >= was ? "+" : "−"}${Math.abs(Math.round(((cur - was) / was) * 100))} %`);
     const KPI = [
@@ -752,14 +933,15 @@ class EbusBoilerPage extends HTMLElement {
     const baseDay = b ? (b.heating_starts_per_day || 0) + (b.hot_water_starts_per_day || 0) : 0;
     const maxS = Math.max(10, baseDay, ...days.map((d) => d.heating + d.hot_water + d.unclassified));
     const top = Math.ceil(maxS / 20) * 20;
-    const bars = days.length ? `<div class="chart"><div class="bars">${[top, top / 2, 0].map((v) => `<div class="ylab" style="top:${100 - (v / top) * 100}%">${v}</div>`).join("")}${days.map((d) => {
+    const bars = days.length ? `<div class="daysscroll" style="--n:${days.length}"><div class="chart"><div class="bars">${[top, top / 2, 0].map((v) => `<div class="ylab" style="top:${100 - (v / top) * 100}%">${v}</div>`).join("")}${days.map((d) => {
       const tot = d.heating + d.hot_water + d.unclassified;
-      return `<div class="day">${b ? `<div class="stack" style="height:${(baseDay / top) * 100}%" title="Before: ≈ ${Math.round(baseDay)} starts a day"><div style="flex:1;background:var(--c-base)"></div></div>` : ""}
-        <div class="stack${d.approximate ? " hatched" : ""}" style="height:${(tot / top) * 100}%" title="${tot} starts · ${d.heating} heating, ${d.hot_water} hot water${d.unclassified ? ", " + d.unclassified + " too short to classify" : ""}${d.approximate ? " · approximate, from " + d.source : ""}">
+      const cls = "day" + (d.approximate ? " est" : "") + (tkIso && d.date === tkIso ? " takeover" : "");
+      return `<div class="${cls}"${tkIso && d.date === tkIso ? ' title="This module took over"' : ""}>${b ? `<div class="stack" style="height:${(baseDay / top) * 100}%" title="Before: ≈ ${Math.round(baseDay)} starts a day"><div style="flex:1;background:var(--c-base)"></div></div>` : ""}
+        <div class="stack" style="height:${(tot / top) * 100}%" title="${tot} starts · ${d.heating} heating, ${d.hot_water} hot water${d.unclassified ? ", " + d.unclassified + " too short to classify" : ""}${d.approximate ? " · estimated from once-a-minute readings" : ""}">
         <div style="flex:${d.heating};background:var(--accent)"></div><div style="flex:${d.hot_water};background:var(--c-hw)"></div><div style="flex:${d.unclassified};background:var(--muted)"></div></div></div>`;
-    }).join("")}</div><div class="days">${days.map((d) => `<div>${new Date(d.date + "T12:00").toLocaleDateString([], { weekday: "short", day: "numeric" })}</div>`).join("")}</div></div>
+    }).join("")}</div><div class="days">${days.map((d) => `<div>${new Date(d.date + "T12:00").toLocaleDateString([], { weekday: "short", day: "numeric" })}</div>`).join("")}</div></div></div>
       <div class="legend"><span><i class="sw box" style="background:var(--accent)"></i>Heating</span><span><i class="sw box" style="background:var(--c-hw)"></i>Hot water</span><span><i class="sw box" style="background:var(--muted)"></i>Too short to classify</span>${
-        b ? `<span><i class="sw box" style="background:var(--c-base)"></i>Comparison, per day</span>` : ""}<span><i class="sw box hatched" style="background:var(--raised)"></i>Approximate</span></div>`
+        b ? `<span><i class="sw box" style="background:var(--c-base)"></i>Comparison, per day</span>` : ""}<span><i class="sw box" style="background:var(--accent);opacity:.45"></i>Lighter: estimated days</span>${tkIso ? `<span><i class="sw" style="background:var(--accent-ink)"></i>Module took over</span>` : ""}</div>`
       : `<div class="empty">No days recorded in this range yet.</div>`;
 
     const BURNS = [["under_5", "Under 5 min"], ["5_15", "5–15 min"], ["over_15", "Over 15 min"]];
@@ -785,13 +967,14 @@ class EbusBoilerPage extends HTMLElement {
 
     const takeover = h.takeover_at ? `<div class="small kpinote">This module took over on ${new Date(h.takeover_at * 1000).toLocaleDateString([], { day: "numeric", month: "short" })}.</div>` : "";
     return `<main>${toolbar}
+      <div class="small cmpnote">${esc(cmpNote)}</div>
       <section><div class="sl">${period}${cmpName ? `<span class="est">vs ${cmpName}</span>` : ""}</div><div class="grid g4">${cells}</div>
-        <div class="small kpinote">Heating burns only. Hot water burns (S.10–S.17) are counted separately, because every hot tap fires this combi boiler. Before this module means the boiler_test weeks (17 Oct to the day this module took over). Those days are rebuilt from Home Assistant's history, sampled once a minute, so their figures are approximate (≈) and very short burns may be missed.</div>${takeover}</section>
+        <div class="small kpinote">Heating burns only. Hot water burns (S.10–S.17) are counted separately, because every hot tap fires this combi boiler.</div>${takeover}</section>
       <div class="split"><section><div class="sl">Burner starts per day <span class="est">— heating and hot water</span></div><div class="band">${bars}</div></section>
         <section><div class="sl">How long heating burns last</div><div class="band burns">${burns}<div class="small note">Heating burns under 5 minutes are short cycling: the burner lights, overshoots and stops. Fewer is better. Hot water burns are short by nature and are not shown here.</div></div></section></div>
       <div class="split"><section><div class="sl">Decision log <span class="est">— also written to the Home Assistant logbook</span></div><div class="band">${logRows}${more}</div></section>
         <section><div class="sl">Lifetime counters <span class="est">— read from the boiler</span></div><div class="band">${counters}</div></section></div>
-      <section><div class="sl">Temperatures · last 24 hours</div><div class="band">${this._chart(h.day_chart, h.log, 1440, false)}</div></section>
+      <section><div class="sl">Temperatures · last 24 hours</div><div class="band">${this._chart(h.day_chart, h.log, 1440, false, "day")}</div></section>
       <section><div class="sl">Where the heat went <span class="est">≈ estimate · kWh per day</span></div>${
         this._linked("underfloor_heating") ? `<div class="empty">Collecting the floor's share…</div>` : this._notLinked("Link Underfloor heating to split the burner's output between the floor and the radiators.", "underfloor_heating")}</section>
       </main>`;
@@ -806,7 +989,7 @@ class EbusBoilerPage extends HTMLElement {
       const value = b ? d[a][b] : d[a];
       return `<div class="field"><span class="fl">${label}</span><div class="inpu"><input class="inp" type="text" inputmode="decimal" value="${esc(value)}" data-field="${key}" aria-label="${esc(aria || label)}"><span class="small">${unit}</span></div>${hint ? `<span class="hint">${hint}</span>` : ""}</div>`;
     };
-    const check = (key, on, label = on ? "On" : "Off") => `<label class="check"><input type="checkbox" ${on ? "checked" : ""} data-field="${key}">${label}</label>`;
+    const check = (key, on, aria) => `<button class="tog${on ? " on" : ""}" role="switch" aria-checked="${on}" aria-label="${esc(aria)}" data-act="draft-toggle" data-v="${key}"><span class="track"></span>${on ? "On" : "Off"}</button>`;
     const linkRow = (domain, name, sub) => {
       const linked = c.linked.includes(domain);
       return `<div class="row tall"><div class="grow"><div>${name}</div><div class="sub">${sub}</div></div>${linked
@@ -828,11 +1011,15 @@ class EbusBoilerPage extends HTMLElement {
     const adaptive = d.adaptive;
     return `<main>
       <section><div class="sl">Control</div><div class="band">
-        <div class="row tall"><div class="grow"><div>Control the boiler from Home Assistant</div><div class="sub">Sends the setpoint every 60 s. When off, or when Home Assistant stops, the boiler returns to its own settings within about 15 minutes. This switch acts at once; it is not part of Save.</div></div>
-          <label class="check"><input type="checkbox" ${c.enabled ? "checked" : ""} data-act="control" data-v="${c.enabled ? "off" : "on"}">${c.enabled ? "On" : "Off"}</label></div>
+        <div class="row tall"><div class="grow"><div>Control the boiler from Home Assistant</div><div class="sub">On: Home Assistant sends the flow every 60 s. Off: the boiler runs on its own settings, within about 15 minutes. Takes effect at once; not part of Save.</div></div>
+          <button class="tog${c.enabled ? " on" : ""}" role="switch" aria-checked="${c.enabled}" aria-label="Control the boiler from Home Assistant" data-act="${c.enabled ? "control-ask-off" : "control"}" data-v="on"><span class="track"></span>${c.enabled ? "On" : "Off"}</button></div>
+        ${this._s.confirmOff && c.enabled ? `<div class="confirm" role="alertdialog" aria-label="Turn off control?"><div class="grow"><div>Turn off control?</div><div class="sub">The boiler goes back to its own settings. Rooms can no longer ask it for heat until you turn this on again.</div></div>
+          <button class="btn sm quiet" data-act="control-keep">Keep on</button><button class="btn sm primary" data-act="control" data-v="off">Turn off</button></div>` : ""}
         <div class="row tall"><div class="grow"><div>After a power cut or restart</div><div class="sub">Applies when Home Assistant starts, for example after a power cut. "Resume" keeps control on if it was on before, so you no longer re-enable it by hand. After an ebusd or adapter blip, control stays as it was. The boiler is never left without a setpoint: until the first command, it runs on its own settings.</div></div>
           <div class="seg" role="group" aria-label="After a power cut or restart">${Object.entries(RESTART).map(([v, l]) => `<button class="${d.restart === v ? "on" : ""}" data-act="restart" data-v="${v}">${l}</button>`).join("")}</div></div>
-        <div class="row tall"><div class="grow"><div>Turn space heating off when nothing asks for heat</div><div class="sub">The boiler then only makes hot water. Towel rails stay cold until a room calls. Only while a module is linked: with nothing linked the fixed flow below is always sent.</div></div>${check("space_off_when_idle", d.space_off_when_idle)}</div>
+        <div class="row tall"><div class="grow"><div>When nothing asks for heat</div><div class="sub">"Turn space heating off" saves gas: the boiler only makes hot water, and towel rails stay cold until a room calls. "Keep the lowest flow" keeps radiators lukewarm. Only while a module is linked; with nothing linked the fixed flow below is always sent.</div></div>
+          <div class="seg" role="group" aria-label="When nothing asks for heat">${[[true, "Turn space heating off"], [false, "Keep the lowest flow"]].map(([v, l]) =>
+            `<button class="${d.space_off_when_idle === v ? "on" : ""}" aria-pressed="${d.space_off_when_idle === v}" data-act="idle" data-v="${v}">${l}</button>`).join("")}</div></div>
         <div class="form">
           ${field("flow_low", "Lowest flow temperature", "°C", "Never sent lower, even if every request is lower.")}
           ${field("flow_high", "Highest flow temperature", "°C", "The boiler itself stops at 75 °C (d.71).")}
@@ -840,7 +1027,7 @@ class EbusBoilerPage extends HTMLElement {
           ${field("hot_water", "Hot water", "°C", "35–55 °C, the boiler's range.", "Hot water temperature")}
         </div></div></section>
       <section><div class="sl">Adaptive flow <span class="est">— off by default</span></div><div class="band">
-        <div class="row tall"><div class="grow"><div>Raise a radiator request when a room heats too slowly</div><div class="sub">Each radiator room starts at the base flow and adds a step while it warms slower than the threshold. The boiler still takes the highest request. Steps come back down once the room is close to target.</div></div>${check("adaptive.enabled", adaptive.enabled)}</div>
+        <div class="row tall"><div class="grow"><div>Raise a radiator request when a room heats too slowly</div><div class="sub">Each radiator room starts at the base flow and adds a step while it warms slower than the threshold. The boiler still takes the highest request. Steps come back down once the room is close to target.</div></div>${check("adaptive.enabled", adaptive.enabled, "Adaptive flow")}</div>
         <div class="form${adaptive.enabled ? "" : " dim"}">
           ${field("adaptive.base", "Base flow", "°C", "Where every radiator request starts.")}
           ${field("adaptive.step", "Step", "°C", "Added each time the room is too slow.")}
@@ -849,7 +1036,7 @@ class EbusBoilerPage extends HTMLElement {
           ${field("adaptive.ceiling", "Ceiling", "°C", "Never raised above this.")}
           ${field("adaptive.back_within", "Step back down within", "°C of target", "One step down per wait period.")}
         </div>
-        <div class="row tall"><div class="grow"><div>Start from a weather curve</div><div class="sub">Optional. Picks the base flow from the outdoor average instead of a fixed 40 °C: 40 °C at +10 °C outside, rising to 50 °C at −10 °C.</div></div>${check("adaptive.weather_curve", adaptive.weather_curve)}</div>
+        <div class="row tall"><div class="grow"><div>Start from a weather curve</div><div class="sub">Optional. Picks the base flow from the outdoor average instead of a fixed 40 °C: 40 °C at +10 °C outside, rising to 50 °C at −10 °C.</div></div>${check("adaptive.weather_curve", adaptive.weather_curve, "Weather curve")}</div>
       </div></section>
       <section><div class="sl">Linked modules</div><div class="band">
         ${linkRow("room_thermostat", "Room Thermostat", "Rooms send heat requests to this boiler.")}

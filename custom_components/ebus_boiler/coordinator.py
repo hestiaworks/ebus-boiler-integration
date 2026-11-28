@@ -207,11 +207,13 @@ class BoilerCoordinator:
         await self.store.async_save()
         if on:
             await self._send(self._command(now), now)
-        elif self.last_command is not None:
-            # Release space heating at once: a last override with heating off would
-            # otherwise hold for the ~15 min the boiler keeps it.
-            s = self.store.settings
-            await self._send(Command(s.flow_unlinked, s.hot_water, False), now, force=True)
+        else:
+            if self.last_command is not None:
+                # Release space heating at once: a last override with heating off would
+                # otherwise hold for the ~15 min the boiler keeps it.
+                s = self.store.settings
+                await self._send(Command(s.flow_unlinked, s.hot_water, False), now, force=True, log=False)
+            self._note("Control turned off", "The boiler goes back to its own settings; space heating was released at once.")
         async_dispatcher_send(self.hass, SIGNAL_UPDATE)
 
     def resolved(self, now: float) -> list:
@@ -240,7 +242,7 @@ class BoilerCoordinator:
 
             self._deferred = async_call_later(self.hass, max(gap_end - now, 0.5), later)
 
-    async def _send(self, command: Command, now: float, force: bool = False) -> None:
+    async def _send(self, command: Command, now: float, force: bool = False, log: bool = True) -> None:
         if not force and not self.enabled:
             return
         async with self._send_lock:
@@ -253,7 +255,7 @@ class BoilerCoordinator:
             return
         previous = self.last_command
         self.last_command, self.last_sent_at, self.last_ok_at = command, now, now
-        if self.on_flow_change and (previous is None or round(previous.flow) != round(command.flow)
+        if log and self.on_flow_change and (previous is None or round(previous.flow) != round(command.flow)
                                     or previous.disable_hc != command.disable_hc):
             self.on_flow_change(previous, command, self.resolved(now))
 

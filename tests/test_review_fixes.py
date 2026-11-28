@@ -214,3 +214,13 @@ async def test_ws_link_refuses_unknown_domains(hass, boiler, hass_ws_client):
     message = await client.receive_json()
     assert not message["success"]
     assert called == []
+
+
+async def test_turning_off_is_logged_as_such(hass, boiler, fake_ebusd):
+    runtime = rt(hass, boiler)
+    await hass.services.async_call("switch", "turn_on", {"entity_id": switch(hass, boiler)}, blocking=True)
+    await hass.services.async_call("switch", "turn_off", {"entity_id": switch(hass, boiler)}, blocking=True)
+    last = runtime.store.log[-1]
+    assert last.what == "Control turned off"
+    assert "own settings" in last.why
+    assert not any("Nobody is asking" in e.why and "42" in e.what for e in runtime.store.log)
