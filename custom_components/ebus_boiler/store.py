@@ -59,6 +59,7 @@ class BoilerStore:
         self.starts: list[Start] = []
         self.days: dict[str, Day] = {}
         self.steps: dict[str, AdaptiveStep] = {}
+        self.requests: list[dict] = []  # live heat requests, so a restart forgets nobody
         self.log: list[LogEntry] = []
         self.day_state: dict | None = None  # today, in progress: survives a restart
 
@@ -72,6 +73,7 @@ class BoilerStore:
         self.starts = [Start(**_known(Start, s)) for s in data.get("starts") or []]
         self.days = {k: Day(**_known(Day, v)) for k, v in (data.get("days") or {}).items()}
         self.steps = {k: AdaptiveStep(**_known(AdaptiveStep, v)) for k, v in (data.get("steps") or {}).items()}
+        self.requests = list(data.get("requests") or [])
         self.log = [LogEntry(**_known(LogEntry, e)) for e in data.get("log") or []]
         self.day_state = data.get("day_state")
 
@@ -85,6 +87,7 @@ class BoilerStore:
             "starts": [asdict(s) for s in self.starts],
             "days": {k: asdict(v) for k, v in sorted(self.days.items())},
             "steps": {k: asdict(v) for k, v in self.steps.items()},
+            "requests": self.requests,
             "log": [asdict(e) for e in self.log],
             "day_state": self.day_state,
         }

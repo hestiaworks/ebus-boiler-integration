@@ -92,7 +92,8 @@ section{min-width:0}
 .rq .read{font-size:17px;text-align:right}
 .rq .small{text-align:right}
 .rrow{display:grid;grid-template-columns:minmax(0,1fr) 52px 64px 104px;align-items:center;gap:12px}
-.rrow .name{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rrow .name{min-width:0}
+.rrow .name .ttl{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .rrow .t{text-align:right}
 .status.dimpill{background:none;box-shadow:inset 0 0 0 1px var(--line);color:var(--muted)}
 .rrow .status{justify-self:end;min-width:96px;text-align:center}
@@ -169,7 +170,9 @@ section{min-width:0}
 .info{position:relative;width:20px;height:20px;padding:0;border:1px solid var(--line);border-radius:50%;background:transparent;color:var(--muted);font:600 12px/1 Barlow,sans-serif;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex:none}
 .info::before{content:'';position:absolute;inset:-12px}
 .info:hover{color:var(--ink);border-color:var(--muted)}
+.info:focus{outline:none}
 .info:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.info-wrap:has(.info-pop) .info{outline:none;color:var(--ink);border-color:var(--muted)}
 .info-pop{position:absolute;top:calc(100% + 8px);left:-8px;z-index:20;width:max-content;max-width:min(300px,calc(100vw - 32px));background:var(--raised);border:1px solid var(--line);border-radius:2px;padding:12px 14px;box-shadow:0 8px 24px rgba(0,0,0,.35);font:400 13px/1.45 Barlow,sans-serif;color:var(--ink);letter-spacing:0;text-transform:none;white-space:normal;text-align:left}
 .bp.light .info-pop{box-shadow:0 8px 24px rgba(0,0,0,.12)}
 .info-pop.r{left:auto;right:-8px}
@@ -275,7 +278,8 @@ section{min-width:0}
  .row.tall:has(> .status.sev) > :not(.status):not(.grow){grid-column:2;grid-row:1;justify-self:end}
 
  .rrow{grid-template-columns:auto auto minmax(0,1fr);row-gap:6px}
- .rrow .name{grid-column:1 / -1;white-space:normal}
+ .rrow .name{grid-column:1 / -1}
+ .rrow .name .ttl{white-space:normal}
  .rrow .status{min-width:0}
 }
 
@@ -842,9 +846,9 @@ class EbusBoilerPage extends HTMLElement {
     const rowsHtml = (w?.rows || []).map((r, i) => {
       const pill = r.highest ? ["Highest", "status waiting"]
         : r.asking === false ? (r.state === "off" ? ["Off", "status offline dimpill"] : ["Not asking", "status offline dimpill"])
-          : r.action === "heating" ? ["Heating", "status offline"] : ["Asking", "status offline"];
+          : r.action === "heating" ? ["Heating", "status waiting"] : ["Asking", "status offline"];
       const target = r.state === "off" ? "off" : r.target != null ? "→ " + r.target + "°" : "";
-      return `<div class="row rrow"><div class="name">${esc(r.name)}${r.source ? `<span class="small"> · ${esc(r.source)}</span>` : ""}${r.note ? `<div class="small codeline" style="color:var(--accent-ink)">${esc(r.note)}${this._info("ask-" + i, "Asks for", askHelp)}</div>` : ""}</div>
+      return `<div class="row rrow"><div class="name"><span class="ttl">${esc(r.name)}${r.source ? `<span class="small"> · ${esc(r.source)}</span>` : ""}</span>${r.note ? `<div class="small codeline" style="color:var(--accent-ink)">${esc(r.note)}${this._info("ask-" + i, "Asks for", askHelp)}</div>` : ""}</div>
         <div class="t">${r.temperature != null ? f1(r.temperature) + "°" : ""}</div><div class="small">${target}</div>
         <span class="${pill[1]}">${pill[0]}</span></div>`;
     }).join("");

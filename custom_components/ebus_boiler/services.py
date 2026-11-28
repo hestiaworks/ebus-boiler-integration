@@ -58,6 +58,12 @@ def _runtime(hass: HomeAssistant):
     return runtime
 
 
+def _remember(runtime) -> None:
+    """Keep live requests on disk, so a power cut does not forget who asked."""
+    runtime.store.requests = runtime.requests.dump()
+    runtime.store.schedule_save()
+
+
 async def _request_heat(hass: HomeAssistant, call: ServiceCall) -> None:
     runtime = _runtime(hass)
     data = call.data
@@ -75,6 +81,7 @@ async def _request_heat(hass: HomeAssistant, call: ServiceCall) -> None:
         raise ServiceValidationError(str(err)) from err
     except ValueError as err:
         raise ServiceValidationError(str(err)) from err
+    _remember(runtime)
     # Never make the caller wait for ebusd: the send happens in its own task.
     hass.async_create_task(runtime.coordinator.async_request_changed(now))
     async_dispatcher_send(hass, SIGNAL_UPDATE)
@@ -83,6 +90,7 @@ async def _request_heat(hass: HomeAssistant, call: ServiceCall) -> None:
 async def _cancel_heat(hass: HomeAssistant, call: ServiceCall) -> None:
     runtime = _runtime(hass)
     if runtime.requests.cancel(call.data["source"]):
+        _remember(runtime)
         hass.async_create_task(runtime.coordinator.async_request_changed(dt_util.utcnow().timestamp(), request_ended=True))
         async_dispatcher_send(hass, SIGNAL_UPDATE)
 

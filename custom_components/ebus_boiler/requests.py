@@ -61,6 +61,19 @@ class Requests:
             self.steps[source] = AdaptiveStep(level=0, changed_at=now)
         self._requests[source] = Request(source, kind, flow, rate, label, reason, now + ttl)
 
+    def dump(self) -> list[dict]:
+        return [vars(r).copy() for r in self._requests.values()]
+
+    def restore(self, saved: list[dict], now: float) -> None:
+        """Requests saved before a restart, minus those that expired meanwhile."""
+        for raw in saved:
+            try:
+                request = Request(**raw)
+            except TypeError:
+                continue
+            if request.expires_at >= now:
+                self._requests[request.source] = request
+
     def cancel(self, source: str) -> bool:
         self.steps.pop(source, None)
         return self._requests.pop(source, None) is not None

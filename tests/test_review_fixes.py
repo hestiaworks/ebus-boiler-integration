@@ -245,3 +245,33 @@ async def test_power_cut_heals_itself(hass, boiler, fake_ebusd):
     assert fake_ebusd.commands.count("reload") == 1  # not again within 5 min
     await c.async_fast_tick(now + 400)
     assert fake_ebusd.commands.count("reload") == 2
+
+
+async def test_requests_survive_a_restart(hass, boiler, fake_ebusd):
+    """A restart must not forget who wants heat: until each requester renews (60 s), the boiler
+    would believe nobody asks and turn space heating off."""
+    runtime = rt(hass, boiler)
+    runtime.store.links["room_thermostat"] = Link("rt", "0.18.0")
+    await hass.services.async_call(DOMAIN, "request_heat", {"source": "room_thermostat.bedroom", "kind": "radiator",
+                                                            "label": "Bedroom"}, blocking=True)
+    await hass.async_block_till_done()
+    assert [r.source for r in runtime.requests.live(time.time())] == ["room_thermostat.bedroom"]
+    await hass.config_entries.async_reload(boiler.entry_id)
+    await hass.async_block_till_done()
+    after = rt(hass, boiler)
+    assert [r.source for r in after.requests.live(time.time())] == ["room_thermostat.bedroom"]
+    assert after.requests.live(time.time() + 601) == []  # still expires on time
+
+
+async def test_a_request_is_saved_without_waiting_for_unload(hass, boiler, fake_ebusd, hass_storage):
+    """A power cut never unloads the integration, so a request must reach disk on its own."""
+    from custom_components.ebus_boiler.store import STORE_KEY
+
+    runtime = rt(hass, boiler)
+    runtime.store.links["room_thermostat"] = Link("rt", "0.18.0")
+    await hass.services.async_call(DOMAIN, "request_heat", {"source": "room_thermostat.office", "kind": "radiator",
+                                                            "label": "Office"}, blocking=True)
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=11))
+    await hass.async_block_till_done()
+    saved = hass_storage[STORE_KEY]["data"].get("requests") or []
+    assert [r["source"] for r in saved] == ["room_thermostat.office"]

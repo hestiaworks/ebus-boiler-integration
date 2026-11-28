@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.util import dt as dt_util
 
 from .backfill import backfill
 from .const import DOMAIN
@@ -38,6 +39,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await store.async_load()
     requests = Requests()
     requests.steps.update(store.steps)
+    requests.restore(store.requests, dt_util.utcnow().timestamp())
     client = EbusdClient(entry.data["host"], entry.data["port"])
     coordinator = BoilerCoordinator(hass, client, store, requests)
     runtime = Runtime(entry, store, requests, coordinator)
@@ -83,6 +85,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     runtime: Runtime = hass.data[DOMAIN][entry.entry_id]
     await runtime.coordinator.async_stop()
     runtime.store.steps = dict(runtime.requests.steps)
+    runtime.store.requests = runtime.requests.dump()
     await runtime.store.async_save()
     ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if ok:
