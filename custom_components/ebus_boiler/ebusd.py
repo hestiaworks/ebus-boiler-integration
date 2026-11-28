@@ -119,15 +119,36 @@ class EbusdClient:
         finally:
             writer.close()
 
-    async def ensure_defined(self) -> None:
+    async def boiler_loaded(self) -> bool:
+        """Has ebusd loaded the boiler's own message file? Without it nothing can be read."""
+        return "FlowTemp" in await self.command("find -c bai FlowTemp")
+
+    async def ensure_defined(self) -> bool:
+        """Define SetModeOverride, but only once the boiler's file is loaded.
+
+        SetModeOverride has the ID of the file's SetMode. Defined first (ebusd up
+        before the boiler after a power cut), it makes ebusd reject the whole
+        boiler file as a duplicate, and every read fails until ebusd reloads.
+        """
         found = await self.command("find -w -c bai SetModeOverride")
-        if "SetModeOverride" not in found:
-            await self.command("define -r " + DEFINITION)
+        if "SetModeOverride" in found:
+            return True
+        if not await self.boiler_loaded():
+            return False
+        await self.command("define -r " + DEFINITION)
+        return True
+
+    async def repair(self) -> bool:
+        """Reload ebusd's config files and rescan the boiler. True when its file is loaded."""
+        await self.command("reload")
+        await self.command("scan 08")
+        return await self.boiler_loaded()
 
     async def send(self, command: Command) -> bool:
         """Define if needed, then write. True when ebusd accepted it."""
         values = payload(command)  # raises ValueError for a non-finite flow
-        await self.ensure_defined()
+        if not await self.ensure_defined():
+            return False
         try:
             reply = await self.command(f"write -c bai SetModeOverride {values}")
         except ConnectionError:

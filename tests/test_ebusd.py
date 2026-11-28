@@ -38,3 +38,26 @@ async def test_send_defines_first(fake_ebusd):
     assert await client.send(Command(42, 45, False)) is True
     assert fake.writes == ["auto;42;45;-;0;0;0;0;0;0"]
     assert any(c.startswith("define -r w,bai,SetModeOverride") for c in fake.commands)
+
+
+async def test_never_defines_before_the_boilers_file_is_loaded(fake_ebusd):
+    """After a power cut, defining SetModeOverride first makes ebusd reject the boiler's file."""
+    from custom_components.ebus_boiler.control import Command
+    from custom_components.ebus_boiler.ebusd import EbusdClient
+
+    fake_ebusd.power_cut()
+    client = EbusdClient("127.0.0.1", fake_ebusd.port, timeout=2)
+    assert await client.send(Command(40, 45, False)) is False
+    assert not any(c.startswith("define") for c in fake_ebusd.commands)
+    fake_ebusd.boiler_answers()
+    assert fake_ebusd.loaded
+    assert await client.send(Command(40, 45, False)) is True
+
+
+async def test_repair_reloads_and_rescans(fake_ebusd):
+    from custom_components.ebus_boiler.ebusd import EbusdClient
+
+    fake_ebusd.loaded, fake_ebusd.defined = False, True  # today's state: the file was rejected
+    client = EbusdClient("127.0.0.1", fake_ebusd.port, timeout=2)
+    assert await client.repair() is True
+    assert fake_ebusd.commands[-3:-1] == ["reload", "scan 08"]

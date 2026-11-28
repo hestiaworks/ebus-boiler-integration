@@ -46,6 +46,7 @@ from .stats import Day, Sample, StartDetector, summarise_day
 from .store import BoilerStore, LogEntry
 
 TICK_TIMEOUT = 45  # a tick that takes longer is abandoned; the next one starts fresh
+REPAIR_GAP = 300  # at most one ebusd config reload every 5 min
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -113,6 +114,7 @@ class BoilerCoordinator:
         self.last_command: Command | None = None
         self.last_sent_at: float | None = None
         self.last_ok_at: float | None = None
+        self.repaired_at: float | None = None
         self._detector = StartDetector()
         self._last_fast: float | None = None
         self._day = None
@@ -267,6 +269,25 @@ class BoilerCoordinator:
         except (OSError, TimeoutError) as err:
             return {name: f"ERR: {err}" for name in names}
 
+    async def _repair(self, now: float) -> None:
+        """ebusd answers but knows none of the boiler's messages: its file was not loaded
+        (rejected after a power cut, or the boiler was slow to answer the scan). Ask ebusd
+        to reload and rescan, at most once every REPAIR_GAP."""
+        if self.repaired_at is not None and now - self.repaired_at < REPAIR_GAP:
+            return
+        self.repaired_at = now
+        try:
+            if await self.client.boiler_loaded():
+                return
+            ok = await self.client.repair()
+        except (OSError, TimeoutError) as err:
+            _LOGGER.warning("Could not ask ebusd to reload its config: %s", err)
+            return
+        _LOGGER.warning("ebusd had not loaded the boiler's messages; reload %s", "worked" if ok else "did not help yet")
+        self._note("ebusd config reloaded" if ok else "ebusd config reload tried",
+                   "ebusd had not loaded the boiler's messages (usually after a power cut); it was asked to "
+                   + ("reload them, and readings are back" if ok else "reload them; trying again in 5 min"))
+
     def _mark(self, replies: dict[str, str]) -> None:
         for name, reply in replies.items():
             if reply.startswith("ERR"):
@@ -281,6 +302,8 @@ class BoilerCoordinator:
             return  # the previous tick is still talking to ebusd; never queue behind it
         async with lock, asyncio.timeout(TICK_TIMEOUT):
             r = await self._read(READS_FAST, max_age=FAST_POLL // 2)
+            if all("element not found" in r[n] for n in ("Statenumber", "FlowTemp")):
+                await self._repair(now)
             self._mark(r)
             s = self.snapshot
             s.status = ebusd.status(r["Statenumber"])

@@ -16,6 +16,7 @@ class FakeEbusd:
             **(values or {}),
         }
         self.defined = False
+        self.loaded = True  # the boiler's own message file (vaillant/08.bai.csv)
         self.writes: list[str] = []
         self.commands: list[str] = []
         self.server: asyncio.base_events.Server | None = None
@@ -39,6 +40,16 @@ class FakeEbusd:
         """ebusd restarted: it forgets every message defined at runtime."""
         self.defined = False
 
+    def power_cut(self) -> None:
+        """ebusd came back before the boiler: nothing defined, the boiler's file not loaded yet."""
+        self.defined = False
+        self.loaded = False
+
+    def boiler_answers(self) -> None:
+        """The boiler finished booting and ebusd loads its file, which fails if
+        SetModeOverride (same ID as the file's SetMode) was defined first."""
+        self.loaded = not self.defined
+
     def answer(self, line: str) -> str:
         self.commands.append(line)
         parts = line.split()
@@ -47,11 +58,23 @@ class FakeEbusd:
         if parts[0] == "info":
             return "version: ebusd 25.1.25.1-1\nsignal: acquired"
         if parts[0] == "find":
-            return "w,bai,SetModeOverride,Override" if self.defined and "SetModeOverride" in line else ""
+            if "SetModeOverride" in line:
+                return "w,bai,SetModeOverride,Override" if self.defined else ""
+            name = parts[-1]
+            return f"r,bai,{name}" if self.loaded and name in self.values else ""
+        if parts[0] == "reload":
+            self.defined = False
+            self.loaded = False
+            return "done"
+        if parts[0] == "scan" and parts[1:] == ["08"]:
+            self.boiler_answers()
+            return "08;Vaillant;BAI00;5013;1303"
         if parts[0] == "define":
             self.defined = True
             return "done"
         if parts[0] == "read":
+            if not self.loaded:
+                return "ERR: element not found"
             return self.values.get(parts[-1], "ERR: element not found")
         if parts[0] == "write":
             if not self.defined:

@@ -224,3 +224,24 @@ async def test_turning_off_is_logged_as_such(hass, boiler, fake_ebusd):
     assert last.what == "Control turned off"
     assert "own settings" in last.why
     assert not any("Nobody is asking" in e.why and "42" in e.what for e in runtime.store.log)
+
+
+async def test_power_cut_heals_itself(hass, boiler, fake_ebusd):
+    """ebusd up before the boiler: no define until the file loads; a rejected file is reloaded, once per 5 min."""
+    import time
+
+    runtime = rt(hass, boiler)
+    c = runtime.coordinator
+    fake_ebusd.loaded, fake_ebusd.defined = False, True  # the file was rejected
+    now = time.time()
+    await c.async_fast_tick(now)
+    assert fake_ebusd.commands.count("reload") == 1 and fake_ebusd.loaded
+    assert c.snapshot.flow == 35.0 or "FlowTemp" in c.snapshot.stale  # next tick reads it
+    await c.async_fast_tick(now + 10)
+    assert c.snapshot.flow == 35.0
+    assert any(e.what == "ebusd config reloaded" for e in runtime.store.log)
+    fake_ebusd.loaded, fake_ebusd.defined = False, True
+    await c.async_fast_tick(now + 60)
+    assert fake_ebusd.commands.count("reload") == 1  # not again within 5 min
+    await c.async_fast_tick(now + 400)
+    assert fake_ebusd.commands.count("reload") == 2
