@@ -44,7 +44,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     def flow_changed(old, new, resolved) -> None:
         labels = {r.source: r.label for r in requests.live(coordinator.last_sent_at or 0)}
-        what, why = describe_flow_change(old, new, resolved, labels, coordinator.linked())
+        from .control import base_flow
+
+        what, why = describe_flow_change(old, new, resolved, labels, coordinator.linked(),
+                                         base_flow(store.settings.adaptive, coordinator.outdoor()))
         log(hass, store, what, why, "Boiler")
 
     coordinator.on_flow_change = flow_changed
@@ -60,6 +63,24 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_create_task(hass, coordinator.async_start())
     entry.async_create_background_task(hass, backfill(hass, store), "ebus_boiler backfill")
+
+    async def refill_chart() -> None:
+        # The Now chart lives in memory; after a restart, rebuild it from our own sensors.
+        from homeassistant.helpers import entity_registry as er
+
+        from .backfill import chart_from_history
+
+        reg = er.async_get(hass)
+        ids = {key: reg.async_get_entity_id("sensor", DOMAIN, f"{entry.entry_id}_{suffix}") for key, suffix in (
+            ("flow", "flow_temperature"), ("ret", "return_temperature"), ("status", "status_code"),
+            ("mod", "modulation"), ("set", "flow_request"))}
+        points = await chart_from_history(hass, ids)
+        if points and len(coordinator.chart) < len(points):
+            live = list(coordinator.chart)
+            coordinator.chart.clear()
+            coordinator.chart.extend([p for p in points if not live or p["t"] < live[0]["t"]] + live)
+
+    entry.async_create_background_task(hass, refill_chart(), "ebus_boiler chart refill")
     return True
 
 

@@ -156,3 +156,59 @@ async def import_csv(hass: HomeAssistant, store: BoilerStore, path: str) -> int:
     written = _merge(store, rebuilt, fans, dt_util.now().date())
     await store.async_save()
     return written
+
+
+# ---- the Now chart after a restart ------------------------------------------
+# The chart keeps one point a minute in memory, so a restart would leave it
+# empty. It is refilled from this module's own sensors in the recorder.
+
+CHART_KEYS = ("flow", "ret", "status", "mod", "set")
+
+
+def chart_points(series: dict[str, list[tuple[float, object]]], end: float, minutes: int = 1440) -> list[dict]:
+    """One point a minute ending at `end`, each value held from its last reading."""
+    first = min((pts[0][0] for pts in series.values() if pts), default=None)
+    if first is None:
+        return []
+    start = end - minutes * 60
+    idx = {k: 0 for k in series}
+    cur: dict[str, object] = {}
+    out = []
+    for m in range(1, minutes + 1):
+        t = start + m * 60
+        for key, pts in series.items():
+            while idx[key] < len(pts) and pts[idx[key]][0] <= t:
+                cur[key] = pts[idx[key]][1]
+                idx[key] += 1
+        if t < first:
+            continue
+        status = cur.get("status")
+        out.append({"t": t, "flow": cur.get("flow"), "ret": cur.get("ret"), "set": cur.get("set"),
+                    "mod": cur.get("mod"), "status": status, "phase": phase_of(status) if status else None})
+    return out
+
+
+async def chart_from_history(hass: HomeAssistant, entity_ids: dict[str, str], minutes: int = 1440) -> list[dict]:
+    """The last `minutes` of this module's own sensors, as Now-chart points."""
+    if "recorder" not in hass.config.components:
+        return []
+    from homeassistant.components.recorder import get_instance
+    from homeassistant.components.recorder.history import state_changes_during_period
+
+    end = dt_util.utcnow()
+    start = end - timedelta(minutes=minutes)
+    series: dict[str, list[tuple[float, object]]] = {}
+    for key, entity_id in entity_ids.items():
+        if not entity_id:
+            continue
+        changes = await get_instance(hass).async_add_executor_job(
+            state_changes_during_period, hass, start, end, entity_id, False, False, None, True)
+        pts = []
+        for state in changes.get(entity_id, []):
+            if state.state in ("unknown", "unavailable", ""):
+                continue
+            value = state.state if key == "status" else _float(state.state)
+            if value is not None:
+                pts.append((max(state.last_updated.timestamp(), start.timestamp()), value))
+        series[key] = pts
+    return chart_points(series, end.timestamp(), minutes)

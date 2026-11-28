@@ -15,7 +15,8 @@ def test_flow_change_logged_with_reason():
         linked=True,
     )
     assert what == "Flow sent 40 → 42 °C"
-    assert why == "Floor minimum asked 42 °C; Bedroom asked 40 °C. Highest wins"
+    # Rooms never ask for a temperature; only a fixed request (the floor minimum) does.
+    assert why == "Floor minimum asks 42 °C, the highest request. Bathroom floor and Bedroom also want heat"
 
 
 def test_space_heating_off_logged():
@@ -34,7 +35,22 @@ def test_single_request():
     what, why = describe_flow_change(Command(30, 45, True), Command(40, 45, False),
                                      [Resolved("room_thermostat.bedroom", "radiator", 40)],
                                      {"room_thermostat.bedroom": "Bedroom"}, linked=True)
-    assert (what, why) == ("Flow sent 30 → 40 °C", "Bedroom asked 40 °C")
+    assert (what, why) == ("Flow sent 30 → 40 °C", "Bedroom wants heat; radiator rooms get the base flow, 40 °C")
+
+
+def test_two_radiator_rooms():
+    _, why = describe_flow_change(None, Command(40, 45, False),
+                                  [Resolved("room_thermostat.bedroom", "radiator", 40), Resolved("room_thermostat.office", "radiator", 40)],
+                                  {"room_thermostat.bedroom": "Bedroom", "room_thermostat.office": "Office"}, linked=True)
+    assert why == "Bedroom and Office want heat; radiator rooms get the base flow, 40 °C"
+    assert "asked" not in why
+
+
+def test_adaptive_step_names_the_slow_room():
+    _, why = describe_flow_change(Command(40, 45, False), Command(44, 45, False),
+                                  [Resolved("room_thermostat.bedroom", "radiator", 44)], {"room_thermostat.bedroom": "Bedroom"},
+                                  linked=True, base=40)
+    assert why == "Bedroom is warming slowly, so the flow was raised to 44 °C"
 
 
 async def test_log_writes_store_and_logbook(hass):

@@ -15,27 +15,41 @@ from .control import Command, Resolved
 from .store import BoilerStore, LogEntry
 
 
+def _names(labels: list[str]) -> str:
+    return labels[0] if len(labels) == 1 else ", ".join(labels[:-1]) + " and " + labels[-1]
+
+
 def describe_flow_change(
     old: Command | None,
     new: Command,
     resolved: list[Resolved],
     labels: dict[str, str],
     linked: bool,
+    base: float = 40,
 ) -> tuple[str, str]:
+    """What was sent, and why. A room never asks for a temperature: the boiler
+    picks the flow, so only a fixed request (the floor minimum) is said to ask."""
     if new.disable_hc:
         return "Space heating off", "Nothing is asking for heat"
     flow = f"{round(new.flow)} °C"
-    what = f"Flow sent {round(old.flow)} → {flow}" if old and not old.disable_hc else f"Flow sent {flow}"
-    if old and old.disable_hc:
-        what = f"Flow sent {round(old.flow)} → {flow}"
+    what = f"Flow sent {round(old.flow)} → {flow}" if old else f"Flow sent {flow}"
     if not linked:
         return what, "Nothing is linked, so the flow for no linked module is sent"
-    asking = sorted((r for r in resolved if r.flow is not None), key=lambda r: -r.flow)
+    name = lambda r: labels.get(r.source, r.source)  # noqa: E731
+    asking = [r for r in resolved if r.flow is not None]
     if not asking:
+        if resolved:
+            return what, f"Only floor rooms want heat ({_names([name(r) for r in resolved])}); the lowest flow is sent"
         return what, "Nobody is asking for heat, so the lowest flow is sent"
-    parts = [f"{labels.get(r.source, r.source)} asked {round(r.flow)} °C" for r in asking]
-    why = "; ".join(parts)
-    return what, why + (". Highest wins" if len(parts) > 1 else "")
+    top = max(asking, key=lambda r: r.flow)
+    others = sorted(name(r) for r in resolved if r is not top)
+    if top.kind == "fixed":
+        why = f"{name(top)} asks {round(top.flow)} °C, the highest request"
+        return what, why + (f". {_names(others)} also want{'s' if len(others) == 1 else ''} heat" if others else "")
+    if round(top.flow) > round(base):
+        return what, f"{name(top)} is warming slowly, so the flow was raised to {round(top.flow)} °C"
+    rooms = sorted(name(r) for r in resolved)
+    return what, f"{_names(rooms)} want{'s' if len(rooms) == 1 else ''} heat; radiator rooms get the base flow, {round(base)} °C"
 
 
 def log(hass: HomeAssistant, store: BoilerStore, what: str, why: str, source: str, now: float | None = None) -> None:

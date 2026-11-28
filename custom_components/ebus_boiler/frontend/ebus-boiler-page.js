@@ -294,6 +294,9 @@ main{padding-bottom:calc(40px + env(safe-area-inset-bottom, 0px))}
 .cmpnote{margin:-8px 0 0;max-width:760px}
 .charthint{color:var(--muted);font:400 12px/1.4 Barlow;margin-left:auto}
 .bc-stack{touch-action:pan-y;cursor:grab}
+.bc-ctl{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.seg.zoom button{min-width:36px;font-size:16px;padding:0 10px}
+.seg.zoom button:disabled{color:var(--disabled);cursor:default}
 .bc-stack.dragging{cursor:grabbing}
 .daysscroll{overflow-x:auto;-webkit-overflow-scrolling:touch}
 .daysscroll .chart{min-width:calc(var(--n) * 30px)}
@@ -556,6 +559,18 @@ class EbusBoilerPage extends HTMLElement {
       this._render();
     } else if (act === "now-range") { delete this._views.now; this._set({ nowRange: v, cross: null }); }
     else if (act === "chart-reset") { delete this._views[v]; this._set({ cross: null }); }
+    else if (act === "chart-nav") {
+      const [how, key] = v.split(":");
+      const stack = this._root.querySelector(`[data-chart="${key}"]`);
+      if (!stack) return;
+      const view = this._viewOf(stack);
+      if (how === "in") view.span /= 2;
+      else if (how === "out") view.span *= 2;
+      else if (how === "back") view.off += view.span / 2;
+      else if (how === "fwd") view.off -= view.span / 2;
+      this._clampView(view);
+      this._render();
+    }
     else if (act === "cross") this._set({ cross: this._s.cross === Number(v) ? null : Number(v) });
     else if (act === "link") this._ws({ type: "ebus_boiler/link", domain: v });
     else if (act === "unlink") this._ws({ type: "ebus_boiler/unlink", domain: v });
@@ -748,8 +763,14 @@ class EbusBoilerPage extends HTMLElement {
       A.phase[m] = ph; A.mod[m] = ph ? Math.round(p.mod || 0) : 0;
     }
     const filled = A.stat.filter(Boolean).length;
-    const top = `<div class="bc-top"><span class="small">${filled ? this._summary(A, span) : "Collecting readings · the chart fills in as they arrive"}</span>${withRange
-      ? `<div class="seg" role="group" aria-label="Chart range">${["6h", "24h"].map((g) => `<button class="${g === this._s.nowRange ? "on" : ""}" data-act="now-range" data-v="${g}">${g === "6h" ? "6 h" : "24 h"}</button>`).join("")}</div>` : ""}</div>`;
+    const atEarliest = view.off >= 1440 - span - 0.5, atLatest = view.off <= 0.5;
+    const nav = `<div class="seg zoom" role="group" aria-label="Move and zoom the chart">
+      <button data-act="chart-nav" data-v="back:${key}" aria-label="Earlier" ${atEarliest ? "disabled" : ""}>‹</button>
+      <button data-act="chart-nav" data-v="out:${key}" aria-label="Zoom out" ${span >= 1440 ? "disabled" : ""}>−</button>
+      <button data-act="chart-nav" data-v="in:${key}" aria-label="Zoom in" ${span <= 30 ? "disabled" : ""}>+</button>
+      <button data-act="chart-nav" data-v="fwd:${key}" aria-label="Later" ${atLatest ? "disabled" : ""}>›</button></div>`;
+    const top = `<div class="bc-top"><span class="small">${filled ? this._summary(A, span) : "Collecting readings · the chart fills in as they arrive"}</span><div class="bc-ctl">${nav}${withRange
+      ? `<div class="seg" role="group" aria-label="Chart range">${["6h", "24h"].map((g) => `<button class="${g === this._s.nowRange && !view.off && view.span === fullSpan ? "on" : ""}" data-act="now-range" data-v="${g}">${g === "6h" ? "6 h" : "24 h"}</button>`).join("")}</div>` : ""}</div></div>`;
     if (!filled) return `<div class="bc">${top}</div>`;
 
     const X = (m) => (m / span) * 1000;
@@ -872,7 +893,7 @@ class EbusBoilerPage extends HTMLElement {
         ${chip("set", "Setpoint sent", '<i class="sw dash"></i>')}
         ${chip("burner", "Burner: heating · hot water · pause", '<i class="sw box" style="background:var(--c-flame)"></i><i class="sw box" style="background:var(--c-hw)"></i><i class="sw box tint"></i>')}
         ${chip("events", "Events", '<i class="sw dia" style="background:var(--muted)"></i>')}
-        <span class="charthint">${view.off || view.span !== fullSpan ? `<button class="btn sm quiet" data-act="chart-reset" data-v="${key}">Back to latest</button>` : "Drag to move · pinch or Ctrl + scroll to zoom · double-tap to reset"}</span>
+        <span class="charthint">${view.off || view.span !== fullSpan ? `<button class="btn sm quiet" data-act="chart-reset" data-v="${key}">Back to latest</button>` : "‹ › to move, − + to zoom · or drag the chart"}</span>
       </div>`;
   }
 

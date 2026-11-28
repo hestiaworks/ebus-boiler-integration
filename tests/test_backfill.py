@@ -99,3 +99,43 @@ async def test_backfill_runs_once(hass):
     assert store.backfilled is True
     store.days.clear()
     assert await backfill(hass, store) == 0
+
+
+def test_chart_points_hold_the_last_value_each_minute():
+    from custom_components.ebus_boiler.backfill import chart_points
+
+    end = 10_000.0
+    series = {
+        "flow": [(end - 300, 40.0), (end - 120, 42.5)],
+        "ret": [(end - 300, 35.0)],
+        "status": [(end - 300, "S.04"), (end - 60, "S.07")],
+        "mod": [(end - 300, 30.0)],
+        "set": [(end - 300, 42.0)],
+    }
+    points = chart_points(series, end=end, minutes=5)
+    assert [p["flow"] for p in points] == [40.0, 40.0, 42.5, 42.5, 42.5]  # minute ends at :00, readings at it count
+    assert points[-1]["status"] == "S.07" and points[0]["status"] == "S.04"
+    assert points[0]["phase"] == "heating"
+    assert all(p["ret"] == 35.0 for p in points)
+
+
+def test_chart_points_skip_minutes_before_any_reading():
+    from custom_components.ebus_boiler.backfill import chart_points
+
+    points = chart_points({"flow": [(9_900.0, 40.0)], "status": [(9_900.0, "S.00")]}, end=10_000.0, minutes=5)
+    assert len(points) == 2  # only the minutes from the first reading on
+
+
+@pytest.mark.recorder
+async def test_chart_refilled_from_history_after_a_restart(hass):
+    from pytest_homeassistant_custom_component.components.recorder.common import async_wait_recording_done
+
+    from custom_components.ebus_boiler.backfill import chart_from_history
+
+    ids = {"flow": "sensor.boiler_flow_temperature", "ret": "sensor.boiler_return_temperature",
+           "status": "sensor.boiler_status_code", "mod": "sensor.boiler_burner_modulation", "set": "sensor.boiler_flow_sent"}
+    for key, entity in ids.items():
+        hass.states.async_set(entity, {"flow": "41.5", "ret": "34", "status": "S.04", "mod": "30", "set": "40"}[key])
+    await async_wait_recording_done(hass)
+    points = await chart_from_history(hass, ids)
+    assert points and points[-1]["flow"] == 41.5 and points[-1]["status"] == "S.04"
