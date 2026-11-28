@@ -119,7 +119,7 @@ async def test_link_calls_the_other_module(hass, boiler, hass_ws_client):
     hass.services.async_register("room_thermostat", "link", other_link, supports_response=SupportsResponse.ONLY)
     client = await hass_ws_client(hass)
     await ask(client, 1, "link", domain="room_thermostat")
-    assert calls == [{"domain": "ebus_boiler", "entry_id": boiler.entry_id, "version": "0.1.4"}]
+    assert calls == [{"domain": "ebus_boiler", "entry_id": boiler.entry_id, "version": "0.1.5"}]
     assert rt(hass, boiler).store.links["room_thermostat"] == Link("rt-entry", "0.17.0")
 
 
@@ -218,3 +218,37 @@ async def test_history_bad_dates_are_an_error_not_a_crash(hass, boiler, hass_ws_
         await client.send_json({"id": n, "type": "ebus_boiler/history", **data})
         message = await client.receive_json()
         assert not message["success"], data
+
+
+async def test_chart_for_today_falls_back_to_the_live_chart(hass, boiler, hass_ws_client):
+    runtime = rt(hass, boiler)
+    now = time.time()
+    runtime.coordinator.chart.extend([{"t": now - 120, "flow": 40, "ret": 35, "set": 40, "mod": 0, "status": "S.00", "phase": "idle"},
+                                      {"t": now - 60, "flow": 41, "ret": 35, "set": 40, "mod": 0, "status": "S.00", "phase": "idle"}])
+    today = date.today().isoformat()
+    client = await hass_ws_client(hass)
+    result = await ask(client, 1, "chart", start=today, end=today)
+    assert result["step"] == 1 and len(result["points"]) == 2
+    assert result["end"] >= now - 5
+
+
+async def test_chart_step_grows_with_the_period(hass, boiler, hass_ws_client):
+    today = date.today()
+    client = await hass_ws_client(hass)
+    result = await ask(client, 1, "chart", start=(today - timedelta(days=29)).isoformat(), end=today.isoformat())
+    assert result["step"] == 15
+
+
+async def test_subscribe_lists_quiet_rooms(hass, boiler, hass_ws_client):
+    runtime = rt(hass, boiler)
+    runtime.store.links["room_thermostat"] = Link("rt", "0.17.0")
+    reg = er.async_get(hass)
+    entry = reg.async_get_or_create("climate", "room_thermostat", "office", suggested_object_id="office")
+    hass.states.async_set(entry.entity_id, "heat", {"friendly_name": "Office", "current_temperature": 21.1, "temperature": 21,
+                                                    "hvac_action": "idle", "heaters": ["switch.office_radiator"], "cooler": None})
+    client = await hass_ws_client(hass)
+    await client.send_json({"id": 1, "type": "ebus_boiler/subscribe"})
+    await client.receive_json()
+    rows = (await client.receive_json())["event"]["who"]["rows"]
+    assert rows == [{"name": "Office", "source": "radiators", "temperature": 21.1, "target": 21, "action": "idle",
+                     "note": None, "highest": False, "asking": False, "state": "not_asking"}]

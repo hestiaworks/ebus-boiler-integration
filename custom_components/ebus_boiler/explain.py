@@ -26,7 +26,9 @@ def who_wants_heat(
     enabled: bool,
     linked: bool,
     outdoor: float | None,
+    others: list[dict] | None = None,
 ) -> dict:
+    """`others`: every Room Thermostat room, so the rooms not asking are listed too."""
     flows = {r.source: r.flow for r in resolved}
     base = base_flow(settings.adaptive, outdoor)
     asking = [f for f in flows.values() if f is not None]
@@ -42,16 +44,29 @@ def who_wants_heat(
         else:
             note = None
         room = rooms.get(request.source, {})
+        if not room and others:
+            # A floor room asks as "<id>_floor"; Room Thermostat's own view fills the gaps.
+            room_id = request.source.split(".", 1)[1].removesuffix("_floor")
+            room = next((o for o in others if o["id"] == room_id), {})
         rows.append({
             "name": request.label, "source": SOURCE.get(request.kind, request.source.split(".", 1)[0].replace("_", " ")),
             "temperature": room.get("temperature"), "target": room.get("target"), "action": room.get("action"),
-            "note": note, "highest": note is not None and flow == winner,
+            "note": note, "highest": note is not None and flow == winner, "asking": True, "state": "asking",
         })
+    asking_ids = {r.source.split(".", 1)[1].removesuffix("_floor") for r in live if r.source.startswith("room_thermostat.")}
+    quiet = [o for o in (others or []) if o["id"] not in asking_ids]
+    for o in quiet:
+        rows.append({
+            "name": o["name"], "source": o["source"], "temperature": o.get("temperature"), "target": o.get("target"),
+            "action": o.get("action"), "note": None, "highest": False, "asking": False,
+            "state": "off" if o.get("mode") == "off" else "not_asking",
+        })
+    asking = f"{len(live)} asking" + (f", {len(quiet)} {'room' if len(quiet) == 1 else 'rooms'} not" if quiet else "")
 
     if not enabled or command is None:
-        return {"flow": None, "why": "Control is off: the boiler runs on its own settings.", "summary": "control off", "rows": rows}
+        return {"flow": None, "why": "Control is off: the boiler runs on its own settings.", "summary": "control off" if not quiet else f"{asking} · control off", "rows": rows}
     if command.disable_hc:
-        return {"flow": "no heating", "why": "Nobody is asking for heat, so space heating is off.", "summary": "nobody asking", "rows": rows}
+        return {"flow": "no heating", "why": "Nobody is asking for heat, so space heating is off.", "summary": "nobody asking" if not quiet else f"nobody asking, {len(quiet)} {'room' if len(quiet) == 1 else 'rooms'} quiet", "rows": rows}
     sent = _c(command.flow)
     if not linked:
         why = f"Nothing is linked, so the fixed flow from Settings, {sent}, is sent."
@@ -71,4 +86,4 @@ def who_wants_heat(
         if round(command.flow) != round(winner):
             limit = "lowest" if command.flow > winner else "highest"
             why += f" Limited to {sent}, your {limit} flow."
-    return {"flow": sent, "why": why, "summary": f"{len(live)} asking · sending {sent}" if live else f"sending {sent}", "rows": rows}
+    return {"flow": sent, "why": why, "summary": f"{asking} · sending {sent}" if live or quiet else f"sending {sent}", "rows": rows}

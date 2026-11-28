@@ -68,3 +68,29 @@ def test_a_clamped_flow_says_so():
     w = who_wants_heat(live, [Resolved(live[0].source, "fixed", 60)], {}, S, Command(55, 45, False),
                        enabled=True, linked=True, outdoor=None)
     assert w["why"].endswith("Limited to 55 °C, your highest flow.")
+
+
+def test_rooms_not_asking_are_listed_too():
+    live = [req("room_thermostat.bedroom", "radiator", "Bedroom")]
+    others = [
+        {"id": "bedroom", "name": "Bedroom", "source": "radiators", "temperature": 19.8, "target": 19.5, "action": "heating", "mode": "heat"},
+        {"id": "office", "name": "Office", "source": "radiators", "temperature": 21.1, "target": 21, "action": "idle", "mode": "heat"},
+        {"id": "toilet", "name": "Toilet", "source": "floor", "temperature": 19.4, "target": None, "action": "off", "mode": "off"},
+    ]
+    w = who_wants_heat(live, [Resolved(live[0].source, "radiator", 40)], ROOMS, S, Command(40, 45, False),
+                       enabled=True, linked=True, outdoor=None, others=others)
+    assert [r["name"] for r in w["rows"]] == ["Bedroom", "Office", "Toilet"]
+    assert [r["asking"] for r in w["rows"]] == [True, False, False]
+    office, toilet = w["rows"][1], w["rows"][2]
+    assert (office["temperature"], office["target"], office["source"], office["state"]) == (21.1, 21, "radiators", "not_asking")
+    assert toilet["state"] == "off"
+    assert w["summary"] == "1 asking, 2 rooms not · sending 40 °C"
+
+
+def test_a_floor_room_asking_is_not_listed_twice():
+    live = [req("room_thermostat.bathroom_floor", "floor", "Bathroom")]
+    others = [{"id": "bathroom", "name": "Bathroom", "source": "floor", "temperature": 23.4, "target": 22, "action": "heating", "mode": "heat"}]
+    w = who_wants_heat(live, [Resolved(live[0].source, "floor", None)], {}, S, Command(30, 45, False),
+                       enabled=True, linked=True, outdoor=None, others=others)
+    assert [r["name"] for r in w["rows"]] == ["Bathroom"]
+    assert w["rows"][0]["temperature"] == 23.4

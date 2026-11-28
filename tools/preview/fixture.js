@@ -32,9 +32,11 @@
     ],
     house: { title: "Heating", pill: "Heating", detail: "Bathroom floor and Bedroom are asking for heat; 42 °C is sent." },
     ufh: null,
-    who: { flow: "40 °C", why: "Radiator rooms get the base flow, 40 °C (Settings → Adaptive flow).", summary: "2 asking · sending 40 °C",
+    who: { flow: "40 °C", why: "Radiator rooms get the base flow, 40 °C (Settings → Adaptive flow).", summary: "2 asking, 2 rooms not · sending 40 °C",
       rows: [{ name: "Bedroom Thermostat", source: "radiators", temperature: 19.8, target: 19.5, action: "heating", note: null, highest: false },
-             { name: "Office Thermostat", source: "radiators", temperature: 21.1, target: 21, action: "heating", note: null, highest: false }] },
+             { name: "Office Thermostat", source: "radiators", temperature: 21.1, target: 21, action: "heating", note: null, highest: false },
+             { name: "Living room", source: "floor + AC", temperature: 21.6, target: 21.5, action: "idle", note: null, highest: false, asking: false, state: "not_asking" },
+             { name: "Toilet", source: "floor", temperature: 19.4, target: null, action: "off", note: null, highest: false, asking: false, state: "off" }] },
     rooms: [
       { name: "Bathroom floor", source: "floor", temperature: 23.4, target: 22, action: "idle" },
       { name: "Bedroom", source: "radiators", temperature: 19.9, target: 20.5, action: "heating" },
@@ -60,7 +62,15 @@
   };
   const codes = { status: codes0.status, fault: { "F.22": { label: "Water pressure too low", explain: "Too little water in the system.", who: "you", action: "Top up to 1.0-1.4 bar." }, "F.28": { label: "Ignition failed", explain: "The burner did not light.", who: "you", action: "Check the gas tap." } },
     diagnostic: { "d.02": { label: "Max anti-cycling pause", explain: "Longest pause before the burner may relight." }, "d.01": { label: "Pump overrun after heating", explain: "Minutes." }, "d.71": { label: "Max heating flow", explain: "30-75 °C." }, "d.88": { label: "Hot water start flow", explain: "0 = 1.5 l/min." }, "d.14": { label: "Pump mode", explain: "0 = auto." }, "d.17": { label: "Control on flow or return", explain: "0 = flow." } } };
-  window.PREVIEW_ANSWERS = { "ebus_boiler/history": history };
+  // The History chart: seven days at one point every 5 minutes, ending now.
+  const week = [];
+  for (let k = 7 * 288; k >= 1; k--) {
+    const t = now - (k - 1) * 300, cyc = Math.floor(k * 5) % 75, night = new Date(t * 1000).getHours() < 6;
+    const burning = !night && cyc < 18, hw = k % 48 === 3;
+    week.push({ t, flow: burning ? 40 + (cyc % 9) : 33, ret: burning ? 34 + (cyc % 5) : 30, set: night ? 30 : 40,
+      mod: hw ? 70 : burning ? 33 : 0, status: hw ? "S.14" : burning ? "S.04" : night ? "S.00" : "S.08", phase: null });
+  }
+  window.PREVIEW_ANSWERS = { "ebus_boiler/history": history, "ebus_boiler/chart": { start: now - 7 * 86400, end: now, step: 5, points: week } };
   window.PREVIEW_HASS = {
     connection: { subscribeMessage: async (cb) => { window.__push = () => cb({ ...data, now: { ...data.now, flow: data.now.flow + Math.random() } }); setTimeout(() => cb(data), 0); return () => {}; } },
     callWS: async (msg) => (msg.type === "ebus_boiler/codes" ? codes : msg.type === "ebus_boiler/settings/get" ? settings : window.PREVIEW_ANSWERS?.[msg.type] ?? {}),

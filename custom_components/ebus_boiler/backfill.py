@@ -163,10 +163,44 @@ async def import_csv(hass: HomeAssistant, store: BoilerStore, path: str) -> int:
 # empty. It is refilled from this module's own sensors in the recorder.
 
 CHART_KEYS = ("flow", "ret", "status", "mod", "set")
+# Before this module took over, boiler_test recorded the same readings.
+OLD_CHART_IDS = {"flow": "sensor.boiler_test_flow_temperature_measured", "ret": "sensor.boiler_test_return_temperature",
+                 "status": STATUS, "mod": MODULATION, "set": "number.boiler_test_flow_temperature"}
+OWN_CHART_SUFFIXES = (("flow", "flow_temperature"), ("ret", "return_temperature"), ("status", "status_code"),
+                      ("mod", "modulation"), ("set", "flow_request"))
 
 
-def chart_points(series: dict[str, list[tuple[float, object]]], end: float, minutes: int = 1440) -> list[dict]:
-    """One point a minute ending at `end`, each value held from its last reading."""
+def own_chart_ids(hass: HomeAssistant, entry_id: str) -> dict[str, str | None]:
+    from homeassistant.helpers import entity_registry as er
+
+    from .const import DOMAIN
+
+    reg = er.async_get(hass)
+    return {key: reg.async_get_entity_id("sensor", DOMAIN, f"{entry_id}_{suffix}") for key, suffix in OWN_CHART_SUFFIXES}
+
+
+def chart_step(minutes: float) -> int:
+    """Minutes per chart point: every minute for two days, coarser beyond."""
+    days = minutes / 1440
+    return 1 if days <= 2 else 5 if days <= 8 else 15 if days <= 31 else 60
+
+
+def _bucket(group: list[dict], t: float) -> dict:
+    """Several minutes as one point: mean temperatures, and a burn anywhere in it shows."""
+    def mean(key):
+        vals = [p[key] for p in group if isinstance(p.get(key), (int, float))]
+        return round(sum(vals) / len(vals), 1) if vals else None
+
+    burning = [p for p in group if p["status"] and is_burning(p["status"])]
+    pick = burning[0] if burning else group[-1]
+    mods = [p["mod"] for p in burning if isinstance(p.get("mod"), (int, float))]
+    return {"t": t, "flow": mean("flow"), "ret": mean("ret"), "set": group[-1]["set"],
+            "mod": max(mods) if mods else group[-1]["mod"], "status": pick["status"], "phase": pick["phase"]}
+
+
+def chart_points(series: dict[str, list[tuple[float, object]]], end: float, minutes: int = 1440, step: int = 1) -> list[dict]:
+    """One point a minute ending at `end`, each value held from its last reading;
+    with `step` > 1, one point per `step` minutes."""
     first = min((pts[0][0] for pts in series.values() if pts), default=None)
     if first is None:
         return []
@@ -185,18 +219,18 @@ def chart_points(series: dict[str, list[tuple[float, object]]], end: float, minu
         status = cur.get("status")
         out.append({"t": t, "flow": cur.get("flow"), "ret": cur.get("ret"), "set": cur.get("set"),
                     "mod": cur.get("mod"), "status": status, "phase": phase_of(status) if status else None})
-    return out
+    if step <= 1:
+        return out
+    buckets: dict[int, list[dict]] = defaultdict(list)
+    for p in out:
+        buckets[int((p["t"] - start - 1) // (step * 60))].append(p)
+    return [_bucket(group, start + (k + 1) * step * 60) for k, group in sorted(buckets.items())]
 
 
-async def chart_from_history(hass: HomeAssistant, entity_ids: dict[str, str], minutes: int = 1440) -> list[dict]:
-    """The last `minutes` of this module's own sensors, as Now-chart points."""
-    if "recorder" not in hass.config.components:
-        return []
+async def _series(hass: HomeAssistant, entity_ids: dict[str, str | None], start: datetime, end: datetime) -> dict:
     from homeassistant.components.recorder import get_instance
     from homeassistant.components.recorder.history import state_changes_during_period
 
-    end = dt_util.utcnow()
-    start = end - timedelta(minutes=minutes)
     series: dict[str, list[tuple[float, object]]] = {}
     for key, entity_id in entity_ids.items():
         if not entity_id:
@@ -211,4 +245,31 @@ async def chart_from_history(hass: HomeAssistant, entity_ids: dict[str, str], mi
             if value is not None:
                 pts.append((max(state.last_updated.timestamp(), start.timestamp()), value))
         series[key] = pts
+    return series
+
+
+async def chart_from_history(hass: HomeAssistant, entity_ids: dict[str, str], minutes: int = 1440) -> list[dict]:
+    """The last `minutes` of this module's own sensors, as Now-chart points."""
+    if "recorder" not in hass.config.components:
+        return []
+    end = dt_util.utcnow()
+    series = await _series(hass, entity_ids, end - timedelta(minutes=minutes), end)
     return chart_points(series, end.timestamp(), minutes)
+
+
+async def chart_for_period(hass: HomeAssistant, own: dict[str, str | None], old: dict[str, str | None],
+                           start: datetime, end: datetime) -> tuple[list[dict], int]:
+    """Chart points for any period: our sensors, and boiler_test's from before ours existed."""
+    minutes = max(1, int((end - start).total_seconds() // 60))
+    step = chart_step(minutes)
+    minutes = -(-minutes // step) * step
+    if "recorder" not in hass.config.components:
+        return [], step
+    start = end - timedelta(minutes=minutes)
+    ours, theirs = await _series(hass, own, start, end), await _series(hass, old, start, end)
+    series = {}
+    for key in CHART_KEYS:
+        mine = ours.get(key, [])
+        cut = mine[0][0] if mine else float("inf")
+        series[key] = [p for p in theirs.get(key, []) if p[0] < cut] + mine
+    return chart_points(series, end.timestamp(), minutes, step), step

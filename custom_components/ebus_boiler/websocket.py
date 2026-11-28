@@ -54,20 +54,27 @@ def _entity_state(hass, domain: str, unique_id: str):
     return hass.states.get(entity_id) if entity_id else None
 
 
-def _rooms(hass, runtime, live) -> list[dict]:
+def _all_rooms(hass, runtime) -> list[dict] | None:
+    """Every Room Thermostat room as that module sees it, asking or not."""
     if "room_thermostat" not in runtime.store.links:
         return None
     out = []
-    for request in live:
-        if not request.source.startswith("room_thermostat."):
+    for entry in er.async_get(hass).entities.values():
+        if entry.platform != "room_thermostat" or entry.domain != "climate":
             continue
-        room = request.source.split(".", 1)[1].removesuffix("_floor")
-        state = _entity_state(hass, "room_thermostat", room)
-        attrs = state.attributes if state else {}
-        out.append({"name": request.label, "source": "floor" if request.kind == "floor" else "radiators",
-                    "temperature": attrs.get("current_temperature"), "target": attrs.get("temperature"),
-                    "action": attrs.get("hvac_action")})
-    return out
+        state = hass.states.get(entry.entity_id)
+        if state is None:
+            continue
+        a = state.attributes
+        heaters = a.get("heaters") or []
+        source = "floor" if any("under_floor" in h for h in heaters) else "radiators" if heaters else ""
+        if a.get("cooler"):
+            source = f"{source} + AC" if source else "AC"
+        out.append({"id": entry.unique_id, "name": a.get("friendly_name") or entry.original_name or entry.unique_id,
+                    "source": source, "temperature": a.get("current_temperature"),
+                    "target": a.get("temperature", a.get("target_temp_low")),
+                    "action": a.get("hvac_action"), "mode": state.state})
+    return sorted(out, key=lambda r: r["name"])
 
 
 def _room_states(hass, runtime, live) -> dict[str, dict]:
@@ -112,6 +119,7 @@ def now_payload(hass: HomeAssistant) -> dict[str, Any]:
     resolved = {r.source: r.flow for r in c.resolved(now)}
     winner = max((f for f in resolved.values() if f is not None), default=None)
     today = c.today()
+    rooms = _all_rooms(hass, runtime)
     return {
         "now": {"status": _code(s.status), "fault": _code(s.fault), "flame": s.flame, "modulation": s.modulation,
                 "flow": s.flow, "return": s.ret, "pressure": s.pressure, "pump": s.pump, "pump_state": s.pump_state,
@@ -131,9 +139,9 @@ def now_payload(hass: HomeAssistant) -> dict[str, Any]:
         "diagnostics": [asdict(p) for p in c.problems(now)],
         "house": _house(s, live, c.last_command),
         "ufh": None,  # Underfloor heating does not exist yet; its plan fills this in.
-        "rooms": _rooms(hass, runtime, live),
+        "rooms": rooms,
         "who": who_wants_heat(live, c.resolved(now), _room_states(hass, runtime, live), runtime.store.settings,
-                              c.last_command, c.enabled, c.linked(), c.outdoor()),
+                              c.last_command, c.enabled, c.linked(), c.outdoor(), rooms),
         "chart": list(c.chart),
         "log": [asdict(e) for e in runtime.store.log if e.t >= now - 86400],
     }
@@ -161,6 +169,27 @@ def _iso(value: str) -> date:
         return date.fromisoformat(value)
     except (TypeError, ValueError) as err:
         raise vol.Invalid(f"{value!r} is not a date (YYYY-MM-DD)") from err
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({
+    vol.Required("type"): "ebus_boiler/chart",
+    vol.Required("start"): _iso, vol.Required("end"): _iso,
+})
+@websocket_api.async_response
+async def ws_chart(hass, connection, msg) -> None:
+    """The temperature chart for the History period, from the recorder."""
+    from .backfill import OLD_CHART_IDS, chart_for_period, chart_step, own_chart_ids
+
+    runtime = _runtime(hass)
+    today = dt_util.now().date()
+    first, last = sorted((min(msg["start"], today), min(msg["end"], today)))
+    start = dt_util.start_of_local_day(first)
+    end = min(dt_util.start_of_local_day(last + timedelta(days=1)), dt_util.now())
+    points, step = await chart_for_period(hass, own_chart_ids(hass, runtime.entry.entry_id), OLD_CHART_IDS, start, end)
+    if not points and step == chart_step(1) and last == today:
+        points = [p for p in runtime.coordinator.chart if start.timestamp() <= p["t"] <= end.timestamp()]
+    connection.send_result(msg["id"], {"start": start.timestamp(), "end": end.timestamp(), "step": step, "points": points})
 
 
 @websocket_api.require_admin
@@ -333,6 +362,6 @@ async def ws_unlink(hass, connection, msg) -> None:
 
 @callback
 def async_register(hass: HomeAssistant) -> None:
-    for command in (ws_subscribe, ws_history, ws_settings_get, ws_settings_save, ws_control, ws_codes, ws_link,
+    for command in (ws_subscribe, ws_history, ws_chart, ws_settings_get, ws_settings_save, ws_control, ws_codes, ws_link,
                     ws_unlink):
         websocket_api.async_register_command(hass, command)

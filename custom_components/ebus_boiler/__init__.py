@@ -66,15 +66,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def refill_chart() -> None:
         # The Now chart lives in memory; after a restart, rebuild it from our own sensors.
-        from homeassistant.helpers import entity_registry as er
+        from .backfill import chart_from_history, own_chart_ids
 
-        from .backfill import chart_from_history
-
-        reg = er.async_get(hass)
-        ids = {key: reg.async_get_entity_id("sensor", DOMAIN, f"{entry.entry_id}_{suffix}") for key, suffix in (
-            ("flow", "flow_temperature"), ("ret", "return_temperature"), ("status", "status_code"),
-            ("mod", "modulation"), ("set", "flow_request"))}
-        points = await chart_from_history(hass, ids)
+        points = await chart_from_history(hass, own_chart_ids(hass, entry.entry_id))
         if points and len(coordinator.chart) < len(points):
             live = list(coordinator.chart)
             coordinator.chart.clear()

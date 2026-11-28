@@ -139,3 +139,39 @@ async def test_chart_refilled_from_history_after_a_restart(hass):
     await async_wait_recording_done(hass)
     points = await chart_from_history(hass, ids)
     assert points and points[-1]["flow"] == 41.5 and points[-1]["status"] == "S.04"
+
+
+def test_chart_points_in_coarser_steps_keep_every_burn():
+    from custom_components.ebus_boiler.backfill import chart_points
+
+    end = 100_000.0
+    series = {
+        "flow": [(end - 3600, 30.0), (end - 1800, 50.0)],
+        "status": [(end - 3600, "S.00"), (end - 1500, "S.04"), (end - 1320, "S.08")],
+        "mod": [(end - 3600, 0.0), (end - 1500, 35.0), (end - 1320, 0.0)],
+    }
+    points = chart_points(series, end=end, minutes=60, step=15)
+    assert len(points) == 4
+    assert [p["t"] for p in points] == [end - 2700, end - 1800, end - 900, end]
+    third = points[2]  # 30 to 15 minutes before the end: a 3-minute burn inside
+    assert third["status"] == "S.04" and third["phase"] == "heating" and third["mod"] == 35.0
+    assert third["flow"] == 50.0
+    assert points[3]["status"] == "S.08" and points[3]["phase"] != "heating"
+    assert points[0]["flow"] == 30.0
+
+
+@pytest.mark.recorder
+async def test_chart_for_a_period_uses_old_sensors_before_ours(hass):
+    from pytest_homeassistant_custom_component.components.recorder.common import async_wait_recording_done
+
+    from custom_components.ebus_boiler.backfill import chart_for_period
+
+    hass.states.async_set("sensor.old_flow", "38")
+    await async_wait_recording_done(hass)
+    hass.states.async_set("sensor.boiler_flow_temperature", "41.5")
+    await async_wait_recording_done(hass)
+    end = dt_util.utcnow() + timedelta(minutes=1)
+    points, step = await chart_for_period(hass, {"flow": "sensor.boiler_flow_temperature"}, {"flow": "sensor.old_flow"},
+                                          end - timedelta(hours=1), end)
+    assert step == 1
+    assert points[-1]["flow"] == 41.5
