@@ -35,15 +35,21 @@ def who_wants_heat(
     asking = [f for f in flows.values() if f is not None]
     winner = max(asking) if asking else None
 
+    # "Highest" only means something when the requests differ.
+    stands_out = len({round(f) for f in asking}) > 1
     rows = []
     for request in live:
         flow = flows.get(request.source)
-        if request.kind == "fixed" and flow is not None:
-            note = f"needs ≥ {_c(flow)}"
-        elif request.kind == "radiator" and flow is not None and round(flow) > round(base):
-            note = f"+{round(flow - base)} °C · warming slowly"
-        else:
+        if manual:
             note = None
+        elif request.kind == "floor":
+            note = "asks for floor heat"
+        elif flow is None:
+            note = None
+        elif request.kind == "radiator" and round(flow) > round(base):
+            note = f"asks for {_c(flow)} · warming slowly"
+        else:
+            note = f"asks for {_c(flow)}"
         room = rooms.get(request.source, {})
         if not room and others:
             # A floor room asks as "<id>_floor"; Room Thermostat's own view fills the gaps.
@@ -52,7 +58,7 @@ def who_wants_heat(
         rows.append({
             "name": request.label, "source": SOURCE.get(request.kind, request.source.split(".", 1)[0].replace("_", " ")),
             "temperature": room.get("temperature"), "target": room.get("target"), "action": room.get("action"),
-            "note": note, "highest": note is not None and flow == winner, "asking": True, "state": "asking",
+            "note": note, "highest": stands_out and flow is not None and flow == winner, "asking": True, "state": "asking",
         })
     asking_ids = {r.source.split(".", 1)[1].removesuffix("_floor") for r in live if r.source.startswith("room_thermostat.")}
     quiet = [o for o in (others or []) if o["id"] not in asking_ids]

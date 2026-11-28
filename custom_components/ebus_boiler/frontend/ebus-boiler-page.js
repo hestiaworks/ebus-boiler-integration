@@ -837,12 +837,14 @@ class EbusBoilerPage extends HTMLElement {
     const pill = CONTROL[c.state][0];
     const anyLinked = c.linked.length > 0;
     const w = d.who;
-    const rowsHtml = (w?.rows || []).map((r) => {
+    const base = this._settings?.adaptive?.base ?? 40;
+    const askHelp = `The temperature this room or module asks the boiler to heat the water to. Radiator rooms ask for the radiator flow from Settings (${base} °C), or more with adaptive flow when a room warms slowly. Floor loops ask for the mixing valve + margin, set in Underfloor heating. A floor room asks for floor heat; the floor loops cover its temperature. The boiler sends the highest request, within the lowest and highest flow${this._settings?.flow_mode === "manual" ? ". In Manual, your flow temperature is sent instead" : ""}.`;
+    const rowsHtml = (w?.rows || []).map((r, i) => {
       const pill = r.highest ? ["Highest", "status waiting"]
         : r.asking === false ? (r.state === "off" ? ["Off", "status offline dimpill"] : ["Not asking", "status offline dimpill"])
           : r.action === "heating" ? ["Heating", "status offline"] : ["Asking", "status offline"];
       const target = r.state === "off" ? "off" : r.target != null ? "→ " + r.target + "°" : "";
-      return `<div class="row rrow"><div class="name">${esc(r.name)}${r.source ? `<span class="small"> · ${esc(r.source)}</span>` : ""}${r.note ? `<div class="small" style="color:var(--accent-ink)">${esc(r.note)}</div>` : ""}</div>
+      return `<div class="row rrow"><div class="name">${esc(r.name)}${r.source ? `<span class="small"> · ${esc(r.source)}</span>` : ""}${r.note ? `<div class="small codeline" style="color:var(--accent-ink)">${esc(r.note)}${this._info("ask-" + i, "Asks for", askHelp)}</div>` : ""}</div>
         <div class="t">${r.temperature != null ? f1(r.temperature) + "°" : ""}</div><div class="small">${target}</div>
         <span class="${pill[1]}">${pill[0]}</span></div>`;
     }).join("");

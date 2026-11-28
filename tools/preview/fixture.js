@@ -33,8 +33,8 @@
     house: { title: "Heating", pill: "Heating", detail: "Bathroom floor and Bedroom are asking for heat; 42 °C is sent." },
     ufh: { supply: 31.0, return: 28.4, heat_kw: null, pump: null, open: 3, loops: [1, 2, 3, 4, 5, 6].map((n) => ({ n, name: n === 1 ? "Bathroom" : `Loop ${n}`, state: [1, 5, 6].includes(n) ? "open" : "closed", rooms: n === 1 ? ["Bathroom"] : n === 2 ? ["Living room"] : [] })) },
     who: { flow: "40 °C", why: "Radiator rooms get the base flow, 40 °C (Settings → Adaptive flow).", summary: "2 asking, 2 rooms not · sending 40 °C",
-      rows: [{ name: "Bedroom Thermostat", source: "radiators", temperature: 19.8, target: 19.5, action: "heating", note: null, highest: false },
-             { name: "Office Thermostat", source: "radiators", temperature: 21.1, target: 21, action: "heating", note: null, highest: false },
+      rows: [{ name: "Bedroom Thermostat", source: "radiators", temperature: 19.8, target: 19.5, action: "heating", note: "asks for 40 °C", highest: false },
+             { name: "Office Thermostat", source: "radiators", temperature: 21.1, target: 21, action: "heating", note: "asks for 40 °C", highest: false },
              { name: "Living room", source: "floor + AC", temperature: 21.6, target: 21.5, action: "idle", note: null, highest: false, asking: false, state: "not_asking" },
              { name: "Toilet", source: "floor", temperature: 19.4, target: null, action: "off", note: null, highest: false, asking: false, state: "off" }] },
     rooms: [

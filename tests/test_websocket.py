@@ -119,7 +119,7 @@ async def test_link_calls_the_other_module(hass, boiler, hass_ws_client):
     hass.services.async_register("room_thermostat", "link", other_link, supports_response=SupportsResponse.ONLY)
     client = await hass_ws_client(hass)
     await ask(client, 1, "link", domain="room_thermostat")
-    assert calls == [{"domain": "ebus_boiler", "entry_id": boiler.entry_id, "version": "0.1.9"}]
+    assert calls == [{"domain": "ebus_boiler", "entry_id": boiler.entry_id, "version": "0.1.10"}]
     assert rt(hass, boiler).store.links["room_thermostat"] == Link("rt-entry", "0.17.0")
 
 
@@ -166,7 +166,7 @@ async def test_subscribe_explains_who_wants_heat(hass, boiler, hass_ws_client):
     who = (await client.receive_json())["event"]["who"]
     assert who["flow"] == "40 °C"
     assert who["why"].startswith("Radiator rooms get the radiator flow")
-    assert who["rows"][0]["name"] == "Bedroom" and who["rows"][0]["note"] is None
+    assert who["rows"][0]["name"] == "Bedroom" and who["rows"][0]["note"] == "asks for 40 °C"
 
 
 async def test_history_any_range_with_previous_of_same_length(hass, boiler, hass_ws_client):
