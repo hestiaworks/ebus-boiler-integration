@@ -974,6 +974,9 @@ class EbusBoilerPage extends HTMLElement {
       ["Set", A.set[cm] != null ? Math.round(A.set[cm]) : "—", "sw dash", ""],
       ["Burner", A.mod[cm] ? A.mod[cm] + " %" : "off", "sw box", A.phase[cm] === "w" ? "background:var(--c-hw)" : "background:var(--c-flame)"],
     ];
+    if (hasFloor && !hidden.has("floor")) {
+      vals.push(["Floor supply", f1(A.fsup[cm]), "sw", "background:var(--c-fsup)"], ["Floor return", f1(A.fret[cm]), "sw", "background:var(--c-fret)"]);
+    }
     const tAt = (m) => t0 + (m + 1) * step * 60;
     const read = `<div class="bc-read" aria-live="polite"><span class="bc-t">${when(tAt(cm))}${this._s.cross == null && !opt.end ? " · latest" : ""}</span>
       <span class="codeline"><span class="code">${esc(code || "—")}</span>${cinfo ? this._info("rd", code + " · " + cinfo.label, cinfo.explain) : ""}</span>
