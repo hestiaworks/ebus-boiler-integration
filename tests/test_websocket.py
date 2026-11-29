@@ -119,7 +119,7 @@ async def test_link_calls_the_other_module(hass, boiler, hass_ws_client):
     hass.services.async_register("room_thermostat", "link", other_link, supports_response=SupportsResponse.ONLY)
     client = await hass_ws_client(hass)
     await ask(client, 1, "link", domain="room_thermostat")
-    assert calls == [{"domain": "ebus_boiler", "entry_id": boiler.entry_id, "version": "0.1.13"}]
+    assert calls == [{"domain": "ebus_boiler", "entry_id": boiler.entry_id, "version": "0.1.14"}]
     assert rt(hass, boiler).store.links["room_thermostat"] == Link("rt-entry", "0.17.0")
 
 
@@ -305,3 +305,15 @@ async def test_ufh_loops_carry_room_names_and_chart_has_floor_lines(hass, boiler
     c.chart.clear()
     await c.async_fast_tick(time.time())
     assert c.chart[-1]["fsup"] == 31.0 and c.chart[-1]["fret"] == 28.4
+
+
+async def test_a_refused_save_names_the_field(hass, boiler, hass_ws_client):
+    client = await hass_ws_client(hass)
+    await client.send_json({"id": 1, "type": "ebus_boiler/settings/get"})
+    settings = (await client.receive_json())["result"]
+    await client.send_json({"id": 2, "type": "ebus_boiler/settings/save", "settings": {**settings, "hot_water": 70}})
+    err = (await client.receive_json())["error"]
+    assert err["code"] == "invalid:hot_water" and "35–55" in err["message"]
+    await client.send_json({"id": 3, "type": "ebus_boiler/settings/save", "settings": {**settings, "flow_low": 60, "flow_high": 50}})
+    err = (await client.receive_json())["error"]
+    assert err["code"] == "invalid:flow_low"

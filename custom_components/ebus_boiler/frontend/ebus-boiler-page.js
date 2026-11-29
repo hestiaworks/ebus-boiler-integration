@@ -35,6 +35,23 @@ const installFonts = () => {
 };
 
 const STYLES = `
+.save-state{font:400 13px/1.2 Barlow,sans-serif;color:var(--muted);white-space:nowrap}
+.save-state.dirty{color:var(--accent-ink)}
+.save-state.ok{color:var(--ok)}
+button.save-state.bad{border:0;background:none;padding:0;color:var(--danger);text-decoration:underline;cursor:pointer;white-space:normal;text-align:right;max-width:280px}
+.btn:disabled{opacity:.45;cursor:default}
+.stp{display:inline-flex;align-items:stretch;flex:none;border:1px solid var(--line);border-radius:2px;background:var(--canvas)}
+.stp input.inp{border:0;border-radius:0;width:68px;min-width:0;text-align:center;padding:0 4px;-moz-appearance:textfield;appearance:textfield}
+.stp .inp::-webkit-outer-spin-button,.stp .inp::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
+.stp .sb{width:36px;min-height:36px;border:0;background:var(--raised);color:var(--ink);font:500 18px/1 Barlow,sans-serif;cursor:pointer;touch-action:manipulation;-webkit-user-select:none;user-select:none;padding:0}
+.stp .sb:first-child{border-right:1px solid var(--line)}
+.stp .sb:last-child{border-left:1px solid var(--line)}
+.stp .sb:disabled{color:var(--disabled);cursor:default}
+.stp .sb:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.stp.err{border-color:var(--danger)}
+.inpu{flex-wrap:wrap}
+.ferr{flex-basis:100%;font:400 13px/1.4 Barlow,sans-serif;color:var(--danger)}
+@container page (max-width:760px){.save-state{display:none}.save-state.ok,button.save-state.bad{display:inline;max-width:150px}}
 .bp{--canvas:#0E1012;--surface:#171B1F;--raised:#242B33;--wash:#33200F;--ink:#F2F5F7;--muted:#949CA3;--disabled:#4A5158;--line:#2F373E;--accent:#F36D21;--accent-ink:#FF9455;--on-accent:#0E1012;--danger:#D24A3F;--ok:#34C759;--ok-wash:#12301E;--pending:#FF9500;--c-flow:#F36D21;--c-return:#5B9BEF;--c-set:#F2F5F7;--c-flame:#FF9500;--c-base:#3A434C;--c-hw:#B08CF0;--danger-wash:#3A1714;--c-fsup:#E0B84A;--c-fret:#4FB3A0;
 min-height:100%;background:var(--canvas);color:var(--ink);font:400 14px/1.5 Barlow,system-ui,sans-serif;font-variant-numeric:tabular-nums}
 .bp.light{--canvas:#EFF1EE;--surface:#FFFFFF;--raised:#E4E7E2;--wash:#FFE4D4;--ink:#14171A;--muted:#636A65;--disabled:#A8ADA6;--line:#C7CCC6;--accent-ink:#C9560F;--on-accent:#FFFFFF;--danger:#C0392B;--ok:#147A4D;--ok-wash:#DFF7EB;--c-return:#2E6FE0;--c-set:#14171A;--c-flame:#D97A00;--c-base:#C9CEC8;--c-hw:#7A4FD0;--danger-wash:#FBE3E0;--c-fsup:#A8780A;--c-fret:#1F8A75}
@@ -363,6 +380,42 @@ main{padding-bottom:calc(40px + env(safe-area-inset-bottom, 0px))}
 `;
 
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+// ---- Settings kit, shared by the Boiler and Underfloor heating pages -------------------------
+const LOST = "Lost the connection to Home Assistant, reconnecting…";
+// Home Assistant rejects in several shapes: {code, message}, {error: {code, message}}, a number.
+const errText = (err) => {
+  if (err == null) return "Something went wrong.";
+  if (typeof err === "string") return err;
+  const msg = err.message || err.error?.message || "";
+  if (err === 3 || err.code === 3 || err.error?.code === 3 || /connection lost/i.test(msg)) return LOST;
+  return msg || (typeof err.code === "string" ? err.code : "") || "Home Assistant refused the request.";
+};
+const errCode = (err) => (typeof err?.code === "string" ? err.code : typeof err?.error?.code === "string" ? err.error.code : "");
+// Unsaved changes = leaves of the draft that differ from what is saved; changing one back makes it 0.
+const countDiff = (a, b) => {
+  if (a === b) return 0;
+  const oa = a !== null && typeof a === "object", ob = b !== null && typeof b === "object";
+  if (!oa || !ob) return (a ?? null) === (b ?? null) || (a != null && b != null && Number(a) === Number(b) && !isNaN(Number(a))) ? 0 : 1;
+  if (Array.isArray(a) || Array.isArray(b)) return JSON.stringify(a) === JSON.stringify(b) ? 0 : 1;
+  let n = 0;
+  for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) n += countDiff(a[k], b[k]);
+  return n;
+};
+// Step, lowest and highest for each number field: bigger steps for bigger numbers.
+const LIMITS = {
+  flow_manual: [1, 30, 75], flow_low: [1, 30, 75], flow_high: [1, 30, 75], flow_unlinked: [1, 30, 75], hot_water: [1, 35, 55],
+  "adaptive.base": [1, 30, 75], "adaptive.step": [0.5, 0.5, 10], "adaptive.too_slow": [0.1, 0, 2], "adaptive.wait_min": [5, 5, 240],
+  "adaptive.ceiling": [1, 30, 75], "adaptive.back_within": [0.1, 0, 2],
+};
+const TABS = { now: "Now", history: "History", settings: "Settings" };
+const tabFromHash = () => TABS[(location.hash || "").slice(1).toLowerCase()] || null;
+// − / + around a number input. step, min and max are in the units shown.
+const stepperHtml = (inputHtml, { min = null, max = null, value = null, err = "" } = {}) => {
+  const v = value === "" || value == null ? null : Number(value);
+  return `<span class="stp${err ? " err" : ""}"><button type="button" class="sb" data-sb="-1" aria-label="Less"${v != null && min != null && v <= min ? " disabled" : ""}>−</button>${inputHtml}<button type="button" class="sb" data-sb="1" aria-label="More"${v != null && max != null && v >= max ? " disabled" : ""}>+</button></span>`;
+};
+const ferrHtml = (err) => (err ? `<span class="ferr" role="alert">${esc(err)}</span>` : "");
 const f1 = (v) => (v == null ? "—" : Number(v).toFixed(1));
 const hhmm = (t) => {
   const d = new Date(t * 1000);
@@ -447,7 +500,7 @@ class EbusBoilerPage extends HTMLElement {
   constructor() {
     super();
     this._root = this.attachShadow({ mode: "open" });
-    this._s = { tab: "Now", openInfo: null, hidden: new Set(), nowRange: "6h", cross: null, ref: "status", period: null, cmp: { preset: "default" }, rp: null, draft: null };
+    this._s = { tab: tabFromHash() || "Now", openInfo: null, hidden: new Set(), nowRange: "6h", cross: null, ref: "status", period: null, cmp: { preset: "default" }, rp: null, draft: null };
     this._data = null;
     this._history = null;
     this._settings = null;
@@ -457,9 +510,14 @@ class EbusBoilerPage extends HTMLElement {
     this._views = {};
     this._root.addEventListener("click", (e) => {
       if (this._dragMoved) { this._dragMoved = false; e.preventDefault(); return; } // a drag is not a tap
+      const sb = e.target.closest(".sb");
+      if (sb) { if (e.detail === 0) this._stepBy(sb, Number(sb.dataset.sb)); return; }
       this._click(e);
     });
-    this._root.addEventListener("pointerdown", (e) => this._chartDown(e));
+    this._root.addEventListener("pointerdown", (e) => { if (e.target.closest(".sb")) this._holdStart(e); else this._chartDown(e); });
+    for (const ev of ["pointerup", "pointercancel", "pointerleave"]) this._root.addEventListener(ev, () => this._holdStop());
+    this._onHash = () => { const t = tabFromHash(); if (t && t !== this._s.tab) this._set({ tab: t }); };
+    this._fieldErr = null;
     this._root.addEventListener("pointermove", (e) => this._chartMove(e));
     this._root.addEventListener("pointerup", (e) => this._chartUp(e));
     this._root.addEventListener("pointercancel", (e) => this._chartUp(e));
@@ -488,11 +546,14 @@ class EbusBoilerPage extends HTMLElement {
 
   connectedCallback() {
     installFonts();
+    window.addEventListener("hashchange", this._onHash);
     if (this._hass) this._connect();
     this._render();
   }
 
   disconnectedCallback() {
+    window.removeEventListener("hashchange", this._onHash);
+    this._holdStop();
     if (this._unsub) this._unsub.then((u) => u()).catch(() => {});
     this._unsub = null;
   }
@@ -501,13 +562,16 @@ class EbusBoilerPage extends HTMLElement {
     if (this._unsub) return;
     this._unsub = this._hass.connection.subscribeMessage((data) => {
       this._data = data;
+      if (this._error === LOST) this._error = null;
       if (!this._editing()) this._render();
     }, { type: "ebus_boiler/subscribe" });
+    if (this._s.tab === "History") { this._loadHistory(); this._loadChart(); } // opened on #history
     try {
       this._codes = await this._hass.callWS({ type: "ebus_boiler/codes" });
       this._settings = await this._hass.callWS({ type: "ebus_boiler/settings/get" });
+      if (this._s.tab === "Settings" && !this._draft) this._draft = JSON.parse(JSON.stringify(this._settings)); // opened on #settings
     } catch (err) {
-      this._error = err.message || String(err);
+      this._error = errText(err);
     }
     this._render();
   }
@@ -519,6 +583,9 @@ class EbusBoilerPage extends HTMLElement {
 
   _set(patch) {
     Object.assign(this._s, patch);
+    if (patch.tab && location.hash.slice(1).toLowerCase() !== patch.tab.toLowerCase()) {
+      try { history.replaceState(history.state, "", location.pathname + location.search + "#" + patch.tab.toLowerCase()); } catch (_e) { /* an embedding that forbids it */ }
+    }
     if (patch.period) { delete this._views.day; this._hchart = null; this._s.cross = null; }
     if (patch.tab === "History" || patch.period || patch.cmp) this._loadHistory();
     if (patch.tab === "History" || patch.period) this._loadChart();
@@ -537,7 +604,7 @@ class EbusBoilerPage extends HTMLElement {
       } else if (c.preset !== "default") msg.compare = c.preset;
       this._history = await this._hass.callWS(msg);
     } catch (err) {
-      this._error = err.message || String(err);
+      this._error = errText(err);
     }
     this._render();
   }
@@ -550,7 +617,7 @@ class EbusBoilerPage extends HTMLElement {
       const res = await this._hass.callWS({ type: "ebus_boiler/chart", start: p.start, end: p.end });
       if (this._chartFor === want) this._hchart = res; // a slower answer for an older period is dropped
     } catch (err) {
-      if (this._chartFor === want) this._hchart = { error: err.message || String(err) };
+      if (this._chartFor === want) this._hchart = { error: errText(err) };
     }
     this._render();
   }
@@ -560,7 +627,7 @@ class EbusBoilerPage extends HTMLElement {
       this._error = null;
       return await this._hass.callWS(msg);
     } catch (err) {
-      this._error = err.message || String(err);
+      this._error = errText(err);
       this._render();
       return null;
     }
@@ -689,7 +756,8 @@ class EbusBoilerPage extends HTMLElement {
     else if (act === "flowmode" && this._draft) { this._draft.flow_mode = v; this._render(); }
     else if (act === "draft-toggle" && this._draft) { const [a, b] = v.split("."); this._draft[a][b] = !this._draft[a][b]; this._render(); }
     else if (act === "restart" && this._draft) { this._draft.restart = v; this._render(); }
-    else if (act === "revert") { this._draft = JSON.parse(JSON.stringify(this._settings)); this._error = null; this._render(); }
+    else if (act === "revert") { this._root.activeElement?.blur(); this._draft = JSON.parse(JSON.stringify(this._settings)); this._error = null; this._fieldErr = null; this._render(); }
+    else if (act === "goto-err") this._gotoErr();
     else if (act === "save") this._save();
   }
 
@@ -699,16 +767,129 @@ class EbusBoilerPage extends HTMLElement {
     const [a, b] = el.dataset.field.split(".");
     const value = el.type === "checkbox" ? el.checked : Number(el.value);
     if (b) this._draft[a][b] = value; else this._draft[a] = value;
-    if (el.type === "checkbox") this._render();
+    if (this._fieldErr && this._fieldErr.field === el.dataset.field) { this._fieldErr = null; this._render(); return; }
+    if (el.type === "checkbox" || e.type === "change") this._render();
+    else this._refreshSaveBar();
   }
 
   async _save() {
-    const saved = await this._ws({ type: "ebus_boiler/settings/save", settings: this._draft });
-    if (saved) {
+    const bad = this._checkLimits();
+    if (bad) { this._fieldErr = bad; this._render(); requestAnimationFrame(() => this._gotoErr()); return; }
+    try {
+      this._error = null;
+      const saved = await this._hass.callWS({ type: "ebus_boiler/settings/save", settings: this._draft });
       this._settings = saved;
       this._draft = JSON.parse(JSON.stringify(saved));
+      this._fieldErr = null;
+      this._savedAt = Date.now();
+      setTimeout(() => this._render(), 3100);
       this._render();
+    } catch (err) {
+      this._refused(err);
     }
+  }
+
+
+  // ---- settings kit: save bar, steppers, field errors, tab in the address ----------------------
+
+  _dirty() {
+    return this._draft && this._settings ? countDiff(this._draft, this._settings) : 0;
+  }
+
+  _saveBar() {
+    const n = this._dirty();
+    const fe = this._fieldErr;
+    const saved = this._savedAt && Date.now() - this._savedAt < 3000 && !n;
+    const state = fe ? `<button type="button" class="save-state bad" id="save-state" data-act="goto-err">1 problem — ${esc(fe.msg)}</button>`
+      : `<span class="save-state${n ? " dirty" : saved ? " ok" : ""}" id="save-state">${n ? `${n} unsaved change${n === 1 ? "" : "s"}` : saved ? "✓ Saved" : "No unsaved changes"}</span>`;
+    const off = n ? "" : " disabled";
+    return `${state}<button class="btn quiet" id="revert-btn" data-act="revert"${off}>Revert</button><button class="btn primary" id="save-btn" data-act="save"${off}>Save</button>`;
+  }
+
+  _refreshSaveBar() {
+    // While typing: patch the count and the buttons only, so the focused field is left alone.
+    const st = this._root.getElementById("save-state");
+    if (!st || this._fieldErr) return;
+    const n = this._dirty();
+    st.textContent = n ? `${n} unsaved change${n === 1 ? "" : "s"}` : "No unsaved changes";
+    st.className = "save-state" + (n ? " dirty" : "");
+    for (const id of ["revert-btn", "save-btn"]) { const b = this._root.getElementById(id); if (b) b.disabled = !n; }
+  }
+
+  _fieldErrFor(field) {
+    return this._fieldErr && this._fieldErr.field === field ? this._fieldErr.msg : "";
+  }
+
+  _gotoErr() {
+    const fe = this._fieldErr;
+    if (!fe) return;
+    const el = this._root.querySelector(`[data-field="${CSS.escape(fe.field)}"]`);
+    (el?.closest(".field, .row, td, div") || this._root.querySelector(".notice.error"))?.scrollIntoView({ block: "center", behavior: "smooth" });
+    if (el) setTimeout(() => el.focus({ preventScroll: true }), 300);
+  }
+
+  _checkLimits() {
+    // The page knows each field's limits; refuse before asking the server, at the field.
+    for (const el of this._root.querySelectorAll("input[data-field]")) {
+      const raw = el.value.trim();
+      if (raw === "" && el.dataset.nullable) continue;
+      const v = Number(raw), min = el.getAttribute("min"), max = el.getAttribute("max");
+      const label = el.getAttribute("aria-label") || "This value";
+      if (raw === "" || !Number.isFinite(v)) {
+        if (el.getAttribute("inputmode") === "decimal" || el.type === "number") return { field: el.dataset.field, msg: `${label}: enter a number` };
+        continue;
+      }
+      if ((min !== null && v < Number(min)) || (max !== null && v > Number(max))) {
+        return { field: el.dataset.field, msg: `${label}: ${min !== null && max !== null ? `${min}–${max}` : min !== null ? `at least ${min}` : `at most ${max}`}` };
+      }
+    }
+    return null;
+  }
+
+  _refused(err) {
+    const code = errCode(err);
+    if (code.startsWith("invalid:")) {
+      this._fieldErr = { field: code.slice(8), msg: errText(err) };
+      this._error = null;
+      this._openFieldFor?.(this._fieldErr.field);
+    } else {
+      this._error = errText(err);
+    }
+    this._render();
+    requestAnimationFrame(() => this._gotoErr());
+  }
+
+  _stepBy(btn, dir) {
+    const input = btn.parentElement.querySelector("input");
+    if (!input || input.disabled) return;
+    const step = Number(input.getAttribute("step")) || 1;
+    const min = input.getAttribute("min"), max = input.getAttribute("max");
+    const cur = input.value.trim() === "" ? (min !== null ? Number(min) : 0) : Number(input.value);
+    if (!Number.isFinite(cur)) return;
+    const dec = (String(step).split(".")[1] || "").length;
+    let v = Math.round((cur + dir * step) / step) * step;
+    if (min !== null) v = Math.max(v, Number(min));
+    if (max !== null) v = Math.min(v, Number(max));
+    input.value = v.toFixed(dec);
+    this._input({ target: input, type: "change" });
+  }
+
+  _holdStart(e) {
+    const btn = e.target.closest(".sb");
+    if (!btn || btn.disabled) return;
+    e.preventDefault();
+    const dir = Number(btn.dataset.sb);
+    this._holdStop();
+    this._stepBy(btn, dir);
+    this._hold = setTimeout(() => { this._hold = setInterval(() => {
+      const again = this._root.contains(btn) ? btn : null;
+      if (!again || again.disabled) return this._holdStop();
+      this._stepBy(again, dir);
+    }, 90); }, 450);
+  }
+
+  _holdStop() {
+    if (this._hold) { clearTimeout(this._hold); clearInterval(this._hold); this._hold = null; }
   }
 
   // ---- shared pieces --------------------------------------------------
@@ -774,7 +955,7 @@ class EbusBoilerPage extends HTMLElement {
     const state = this._data?.control?.state || "own_settings";
     const [pill, cls] = CONTROL[state];
     const right = this._s.tab === "Settings"
-      ? `<button class="btn quiet" data-act="revert">Revert</button><button class="btn primary" data-act="save">Save</button>`
+      ? this._saveBar()
       : `<span class="small hide-sm">Protherm Jaguar Condens 18/24</span><span class="id" title="ebusd · bai">bai · 08</span>`;
     return `<div class="appbar"><span class="mark"></span><div class="appname">Boiler</div><span class="${cls}">${pill}</span><span class="spacer"></span>${right}</div>`;
   }
@@ -1371,7 +1552,9 @@ class EbusBoilerPage extends HTMLElement {
     const field = (key, label, unit, hint, aria) => {
       const [a, b] = key.split(".");
       const value = b ? d[a][b] : d[a];
-      return `<div class="field"><span class="fl">${label}</span><div class="inpu"><input class="inp" type="text" inputmode="decimal" value="${esc(value)}" data-field="${key}" aria-label="${esc(aria || label)}"><span class="small">${unit}</span></div>${hint ? `<span class="hint">${hint}</span>` : ""}</div>`;
+      const [step, min, max] = LIMITS[key] || [1, null, null];
+      const input = `<input class="inp" type="text" inputmode="decimal" step="${step}"${min != null ? ` min="${min}"` : ""}${max != null ? ` max="${max}"` : ""} value="${esc(value)}" data-field="${key}" aria-label="${esc(aria || label)}">`;
+      return `<div class="field"><span class="fl">${label}</span><div class="inpu">${stepperHtml(input, { min, max, value, err: this._fieldErrFor(key) })}<span class="small">${unit}</span>${ferrHtml(this._fieldErrFor(key))}</div>${hint ? `<span class="hint">${hint}</span>` : ""}</div>`;
     };
     const check = (key, on, aria) => `<button class="tog${on ? " on" : ""}" role="switch" aria-checked="${on}" aria-label="${esc(aria)}" data-act="draft-toggle" data-v="${key}"><span class="track"></span>${on ? "On" : "Off"}</button>`;
     const linkRow = (domain, name, sub) => {

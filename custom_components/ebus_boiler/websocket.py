@@ -298,16 +298,16 @@ def _validate(data: dict) -> Settings:
     settings = Settings(**known, adaptive=adaptive)
     lo, hi = FLOW_LIMITS
     if settings.flow_mode not in ("auto", "manual"):
-        raise vol.Invalid("The flow target is Auto or Manual")
+        raise vol.Invalid("The flow target is Auto or Manual", path=["flow_mode"])
     for name in ("flow_low", "flow_high", "flow_unlinked", "flow_manual"):
         if not lo <= getattr(settings, name) <= hi:
-            raise vol.Invalid(f"Flow temperatures must be {lo}–{hi} °C")
+            raise vol.Invalid(f"Flow temperatures must be {lo}–{hi} °C", path=[name])
     if settings.flow_low >= settings.flow_high:
-        raise vol.Invalid("The lowest flow must be below the highest flow")
+        raise vol.Invalid("The lowest flow must be below the highest flow", path=["flow_low"])
     if not HOT_WATER_RANGE[0] <= settings.hot_water <= HOT_WATER_RANGE[1]:
-        raise vol.Invalid("Hot water must be 35–55 °C, the boiler's range")
+        raise vol.Invalid("Hot water must be 35–55 °C, the boiler's range", path=["hot_water"])
     if settings.restart not in RESTART_OPTIONS:
-        raise vol.Invalid("Unknown restart behaviour")
+        raise vol.Invalid("Unknown restart behaviour", path=["restart"])
     return settings
 
 
@@ -325,7 +325,12 @@ async def ws_settings_save(hass, connection, msg) -> None:
     runtime = _runtime(hass)
     try:
         settings = _validate(msg["settings"])
-    except (vol.Invalid, TypeError) as err:
+    except vol.Invalid as err:
+        # The field rides in the code, so the page can mark it; the message stays plain.
+        path = ".".join(str(p) for p in (err.path or []))
+        connection.send_error(msg["id"], f"invalid:{path}" if path else "invalid", err.msg)
+        return
+    except TypeError as err:
         connection.send_error(msg["id"], "invalid", str(err))
         return
     runtime.store.settings = settings
