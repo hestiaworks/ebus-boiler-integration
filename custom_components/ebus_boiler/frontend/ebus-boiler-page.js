@@ -118,7 +118,7 @@ section{min-width:0}
 .legend span{display:inline-flex;align-items:center;gap:6px}
 .sw{width:14px;height:3px;display:inline-block}
 .sw.box{height:10px;width:10px}
-.loops{display:flex;gap:4px}
+.loops{display:flex;flex-wrap:wrap;gap:4px}
 .loops > div{width:22px;height:22px;display:flex;align-items:center;justify-content:center;font:500 11px/1 'Roboto Mono',monospace;background:var(--raised);color:var(--muted)}
 .loops > div.open{background:var(--c-return);color:#0E1012}
 .seg{display:inline-flex;border:1px solid var(--line);border-radius:2px;overflow:hidden}
@@ -751,12 +751,16 @@ class EbusBoilerPage extends HTMLElement {
   }
 
   _placePopovers() {
-    // An (i) bubble near the right edge opens leftwards, so it never leaves the screen.
+    // An (i) bubble is nudged sideways until it sits wholly on the screen, 8 px from either edge.
     const vw = window.innerWidth || document.documentElement.clientWidth;
     for (const pop of this._root.querySelectorAll(".info-pop")) {
       pop.classList.remove("r");
+      pop.style.transform = "";
       const box = pop.getBoundingClientRect();
-      if (box.right > vw - 8) pop.classList.add("r");
+      const shift = box.right > vw - 8 ? vw - 8 - box.right : 0;
+      const left = box.left + shift;
+      const fix = left < 8 ? shift + (8 - left) : shift;
+      if (fix) pop.style.transform = `translateX(${Math.round(fix)}px)`;
     }
     for (const panel of this._root.querySelectorAll(".rpanel")) {
       panel.style.transform = "";
@@ -842,7 +846,7 @@ class EbusBoilerPage extends HTMLElement {
     const anyLinked = c.linked.length > 0;
     const w = d.who;
     const base = this._settings?.adaptive?.base ?? 40;
-    const askHelp = `The temperature this room or module asks the boiler to heat the water to. Radiator rooms ask for the radiator flow from Settings (${base} °C), or more with adaptive flow when a room warms slowly. Floor loops ask for the mixing valve + margin, set in Underfloor heating. A floor room asks for floor heat; the floor loops cover its temperature. The boiler sends the highest request, within the lowest and highest flow${this._settings?.flow_mode === "manual" ? ". In Manual, your flow temperature is sent instead" : ""}.`;
+    const askHelp = `The temperature this room or module asks the boiler to heat the water to. Radiator rooms ask for the radiator flow from Settings (${base} °C), or more with adaptive flow when a room warms slowly. Floor loops ask for what Underfloor heating works out from the recorded floor water: the lowest temperature that still gives the warmest water after its mixing valve. A floor room asks for floor heat; the floor loops cover its temperature. The boiler sends the highest request, within the lowest and highest flow${this._settings?.flow_mode === "manual" ? ". In Manual, your flow temperature is sent instead" : ""}.`;
     const rowsHtml = (w?.rows || []).map((r, i) => {
       const pill = r.highest ? ["Highest", "status waiting"]
         : r.asking === false ? (r.state === "off" ? ["Off", "status offline dimpill"] : ["Not asking", "status offline dimpill"])
@@ -1398,8 +1402,8 @@ class EbusBoilerPage extends HTMLElement {
           <div class="seg" role="group" aria-label="When nothing asks for heat">${[[true, "Turn space heating off"], [false, "Keep the lowest flow"]].map(([v, l]) =>
             `<button class="${d.space_off_when_idle === v ? "on" : ""}" aria-pressed="${d.space_off_when_idle === v}" data-act="idle" data-v="${v}">${l}</button>`).join("")}</div></div>
         <div class="row tall"><div class="grow"><div>Flow target</div><div class="sub">${(d.flow_mode || "auto") === "manual"
-          ? "Manual: the boiler gets the flow temperature you set, whenever anything wants heat. Radiator flow, adaptive flow and the floor minimum are not used."
-          : "Auto: the module picks the flow from who wants heat — the radiator flow (or adaptive flow) for radiator rooms, the floor minimum while floor loops are open — and sends the highest."}</div></div>
+          ? "Manual: the boiler gets the flow temperature you set, whenever anything wants heat. Radiator flow, adaptive flow and the floor's request are not used."
+          : "Auto: the module picks the flow from who wants heat — the radiator flow (or adaptive flow) for radiator rooms, what the floor asks while its loops are open — and sends the highest."}</div></div>
           <div class="seg" role="group" aria-label="Flow target">${[["auto", "Auto"], ["manual", "Manual"]].map(([v, l]) =>
             `<button class="${(d.flow_mode || "auto") === v ? "on" : ""}" aria-pressed="${(d.flow_mode || "auto") === v}" data-act="flowmode" data-v="${v}">${l}</button>`).join("")}</div></div>
         ${d.flow_mode === "manual" ? `<div class="form">${field("flow_manual", "Flow temperature", "°C", "Sent whenever anything wants heat, whatever it is. Lowest and highest below still apply.", "Manual flow temperature")}</div>` : ""}
@@ -1423,7 +1427,7 @@ class EbusBoilerPage extends HTMLElement {
       </div></section>
       <section><div class="sl">Linked modules</div><div class="band">
         ${linkRow("room_thermostat", "Room Thermostat", "Rooms send heat requests to this boiler.")}
-        ${linkRow("underfloor_heating", "Underfloor heating", "Shows the manifold here and sets the lowest flow while a floor loop is open.")}
+        ${linkRow("underfloor_heating", "Underfloor heating", "Shows the manifold here; while a floor loop is open, the floor asks for warm enough water, worked out from its recorded floor water.")}
       </div></section>
       <section><div class="sl">Boiler settings <span class="est">— set on the boiler</span></div><div class="band">${dset}
         <div class="row tall"><div class="grow small">This boiler does not report these settings over eBUS, so they cannot be shown here. Read or change them on the boiler: menu, then code 96. This module never writes them.</div></div></div></section>
