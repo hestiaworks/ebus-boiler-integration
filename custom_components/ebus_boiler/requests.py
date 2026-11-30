@@ -99,7 +99,11 @@ class Requests:
         outdoor: float | None,
         rooms: dict[str, tuple[float | None, float | None]],
     ) -> list[Resolved]:
-        """Each live request with its flow: fixed as asked, radiator from base + step, floor none."""
+        """Each live request with its flow: fixed as asked, radiator from base + step, floor none.
+
+        A radiator or floor request that names a flow asks for at least that flow:
+        its flow is the higher of its kind's and the one it names.
+        """
         resolved = []
         for request in self.live(now):
             if request.kind == "fixed":
@@ -114,5 +118,7 @@ class Requests:
                     flow += step.level * adaptive.step
             else:
                 flow = None
+            if request.kind != "fixed" and request.flow is not None:
+                flow = request.flow if flow is None else max(flow, request.flow)
             resolved.append(Resolved(request.source, request.kind, flow))
         return resolved

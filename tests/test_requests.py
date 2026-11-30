@@ -103,3 +103,40 @@ def test_drop_domain():
     add(r, "underfloor_heating.floor_minimum", "fixed", 42, linked={"underfloor_heating"})
     assert r.drop_domain("room_thermostat") == 1
     assert [x.source for x in r.live(0)] == ["underfloor_heating.floor_minimum"]
+
+
+# ---- 0.1.17: a minimum flow on any request ---------------------------------------------------------
+
+
+def test_a_radiator_request_with_a_flow_gets_at_least_that_flow():
+    r = Requests()
+    add(r, "room_thermostat.forecast", "radiator", 44)
+    assert r.resolve(0, Adaptive(), None, {}) == [Resolved("room_thermostat.forecast", "radiator", 44)]
+
+
+def test_a_radiator_request_with_a_lower_flow_keeps_the_radiator_flow():
+    r = Requests()
+    add(r, "room_thermostat.forecast", "radiator", 35)
+    assert r.resolve(0, Adaptive(), None, {})[0].flow == 40
+    # Adaptive flow above the minimum still wins.
+    r.steps["room_thermostat.forecast"] = AdaptiveStep(level=3, changed_at=0)
+    assert r.resolve(0, Adaptive(enabled=True), None, {})[0].flow == 46
+
+
+def test_a_floor_request_with_a_flow_asks_for_that_flow():
+    r = Requests()
+    add(r, "room_thermostat.bath_floor", "floor", 33)
+    add(r, "room_thermostat.hall_floor", "floor")
+    flows = {x.source: x.flow for x in r.resolve(0, Adaptive(), None, {})}
+    assert flows == {"room_thermostat.bath_floor": 33, "room_thermostat.hall_floor": None}
+
+
+def test_the_highest_request_still_wins():
+    from custom_components.ebus_boiler.control import Settings, choose
+
+    r = Requests()
+    add(r, "room_thermostat.forecast", "radiator", 44)
+    add(r, "underfloor_heating.floor", "fixed", 46, linked={"room_thermostat", "underfloor_heating"})
+    add(r, "room_thermostat.bedroom", "radiator")
+    command = choose(r.resolve(0, Adaptive(), None, {}), Settings(), linked=True)
+    assert command.flow == 46

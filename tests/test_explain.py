@@ -113,3 +113,22 @@ def test_a_floor_room_asks_for_floor_heat():
     w = who_wants_heat(live, [Resolved(live[0].source, "floor", None)], {}, S, Command(30, 45, False),
                        enabled=True, linked=True, outdoor=None)
     assert w["rows"][0]["note"] == "asks for floor heat"
+
+
+def test_a_request_with_a_minimum_flow_says_at_least():
+    live = [req("room_thermostat.forecast", "radiator", "Forecast: cold night", 44),
+            req("room_thermostat.bedroom", "radiator", "Bedroom")]
+    resolved = [Resolved(live[0].source, "radiator", 44), Resolved(live[1].source, "radiator", 40)]
+    w = who_wants_heat(live, resolved, ROOMS, S, Command(44, 45, False), enabled=True, linked=True, outdoor=None)
+    assert w["rows"][0]["note"] == "asks for at least 44 °C"
+    assert w["rows"][0]["highest"] is True
+    assert w["rows"][1]["note"] == "asks for 40 °C"
+    assert w["why"] == "Forecast: cold night asks for at least 44 °C, the most of any request."
+
+
+def test_a_minimum_below_the_radiator_flow_still_says_at_least():
+    live = [req("room_thermostat.forecast", "radiator", "Forecast: cold night", 35)]
+    w = who_wants_heat(live, [Resolved(live[0].source, "radiator", 40)], ROOMS, S, Command(40, 45, False),
+                       enabled=True, linked=True, outdoor=None)
+    assert w["rows"][0]["note"] == "asks for at least 35 °C · 40 °C"
+    assert w["why"] == "Radiator rooms get the radiator flow, 40 °C (set in Settings)."

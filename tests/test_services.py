@@ -20,7 +20,7 @@ async def request(hass, source="room_thermostat.bedroom", **extra):
 
 async def test_link_returns_entry_and_version(hass, boiler):
     response = await link(hass)
-    assert response == {"entry_id": boiler.entry_id, "version": "0.1.16"}
+    assert response == {"entry_id": boiler.entry_id, "version": "0.1.17"}
     assert hass.data[DOMAIN][boiler.entry_id].store.links["room_thermostat"].entry_id == "rt"
 
 
@@ -91,3 +91,22 @@ async def test_flow_change_is_logged(hass, boiler):
     await hass.services.async_call("switch", "turn_on", {"entity_id": switch}, blocking=True)
     [entry] = hass.data[DOMAIN][boiler.entry_id].store.log
     assert entry.what == "Flow sent 42 °C"
+
+
+async def test_request_heat_takes_a_minimum_flow_on_a_radiator_request(hass, boiler):
+    await link(hass)
+    await request(hass, source="room_thermostat.forecast", flow=44)
+    runtime = hass.data[DOMAIN][boiler.entry_id]
+    [live] = runtime.requests.live(0)
+    assert live.flow == 44
+    [resolved] = runtime.coordinator.resolved(0)
+    assert resolved.flow == 44
+
+
+@pytest.mark.parametrize("flow", [19, 76])
+async def test_request_heat_refuses_a_flow_out_of_range(hass, boiler, flow):
+    import voluptuous as vol
+
+    await link(hass)
+    with pytest.raises(vol.Invalid):
+        await request(hass, source="room_thermostat.forecast", flow=flow)

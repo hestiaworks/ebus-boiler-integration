@@ -42,6 +42,10 @@ def who_wants_heat(
         flow = flows.get(request.source)
         if manual:
             note = None
+        elif request.kind != "fixed" and request.flow is not None:
+            note = f"asks for at least {_c(request.flow)}"
+            if flow is not None and round(flow) != round(request.flow):
+                note += f" · {_c(flow)}"
         elif request.kind == "floor":
             note = "asks for floor heat"
         elif flow is None:
@@ -88,6 +92,8 @@ def who_wants_heat(
             why = f"{top.label} needs at least {_c(winner)}, the most of any request."
             if any(r.kind == "radiator" for r in live):
                 why += f" Radiator rooms on their own would get the radiator flow, {_c(base)}."
+        elif top.flow is not None and round(top.flow) == round(winner):
+            why = f"{top.label} asks for at least {_c(winner)}, the most of any request."
         elif round(winner) > round(base):
             why = f"{top.label} is warming slowly, so adaptive flow raised it to {_c(winner)}."
         else:
