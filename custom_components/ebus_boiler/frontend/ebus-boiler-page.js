@@ -402,6 +402,10 @@ const countDiff = (a, b) => {
   for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) n += countDiff(a[k], b[k]);
   return n;
 };
+// A number as typed: "42,5" is 42.5 (a comma keyboard); empty or not a number is null.
+const parseNum = (raw) => { const t = String(raw ?? "").trim().replace(",", "."); const v = t === "" ? NaN : Number(t); return Number.isFinite(v) ? v : null; };
+// The temperature axis: every reading inside, on even degrees; no readings at all is 30–60 °C, never upside down.
+const tempRange = (series) => { let lo = Infinity, hi = -Infinity; for (const a of series) for (const v of a) if (v != null && Number.isFinite(v)) { lo = Math.min(lo, v); hi = Math.max(hi, v); } return lo > hi ? [30, 60] : [Math.floor((lo - 1) / 2) * 2, Math.ceil((hi + 1) / 2) * 2]; };
 // Step, lowest and highest for each number field: bigger steps for bigger numbers.
 const LIMITS = {
   flow_manual: [1, 30, 75], flow_low: [1, 30, 75], flow_high: [1, 30, 75], flow_unlinked: [1, 30, 75], hot_water: [1, 35, 55],
@@ -765,7 +769,7 @@ class EbusBoilerPage extends HTMLElement {
     const el = e.target;
     if (!this._draft || !el.dataset.field) return;
     const [a, b] = el.dataset.field.split(".");
-    const value = el.type === "checkbox" ? el.checked : Number(el.value);
+    const value = el.type === "checkbox" ? el.checked : parseNum(el.value) ?? el.value;
     if (b) this._draft[a][b] = value; else this._draft[a] = value;
     if (this._fieldErr && this._fieldErr.field === el.dataset.field) { this._fieldErr = null; this._render(); return; }
     if (el.type === "checkbox" || e.type === "change") this._render();
@@ -777,7 +781,7 @@ class EbusBoilerPage extends HTMLElement {
     if (bad) { this._fieldErr = bad; this._render(); requestAnimationFrame(() => this._gotoErr()); return; }
     try {
       this._error = null;
-      const saved = await this._hass.callWS({ type: "ebus_boiler/settings/save", settings: this._draft });
+      const saved = await this._hass.callWS({ type: "ebus_boiler/settings/save", settings: this._draft, base: this._settings });
       this._settings = saved;
       this._draft = JSON.parse(JSON.stringify(saved));
       this._fieldErr = null;
@@ -833,7 +837,7 @@ class EbusBoilerPage extends HTMLElement {
     for (const el of this._root.querySelectorAll("input[data-field]")) {
       const raw = el.value.trim();
       if (raw === "" && el.dataset.nullable) continue;
-      const v = Number(raw), min = el.getAttribute("min"), max = el.getAttribute("max");
+      const v = parseNum(raw) ?? NaN, min = el.getAttribute("min"), max = el.getAttribute("max");
       const label = el.getAttribute("aria-label") || "This value";
       if (raw === "" || !Number.isFinite(v)) {
         if (el.getAttribute("inputmode") === "decimal" || el.type === "number") return { field: el.dataset.field, msg: `${label}: enter a number` };
@@ -864,8 +868,8 @@ class EbusBoilerPage extends HTMLElement {
     if (!input || input.disabled) return;
     const step = Number(input.getAttribute("step")) || 1;
     const min = input.getAttribute("min"), max = input.getAttribute("max");
-    const cur = input.value.trim() === "" ? (min !== null ? Number(min) : 0) : Number(input.value);
-    if (!Number.isFinite(cur)) return;
+    const cur = input.value.trim() === "" ? (min !== null ? Number(min) : 0) : parseNum(input.value);
+    if (cur == null) return;
     const dec = (String(step).split(".")[1] || "").length;
     let v = Math.round((cur + dir * step) / step) * step;
     if (min !== null) v = Math.max(v, Number(min));
@@ -1105,9 +1109,7 @@ class EbusBoilerPage extends HTMLElement {
       }
       return d.trim();
     };
-    let lo = 99, hi = 0;
-    for (const a of hasFloor && !hidden.has("floor") ? [A.flow, A.ret, A.set, A.fsup, A.fret] : [A.flow, A.ret, A.set]) for (const v of a) if (v != null) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
-    lo = Math.floor((lo - 1) / 2) * 2; hi = Math.ceil((hi + 1) / 2) * 2;
+    const [lo, hi] = tempRange(hasFloor && !hidden.has("floor") ? [A.flow, A.ret, A.set, A.fsup, A.fret] : [A.flow, A.ret, A.set]);
     const wStep = hi - lo <= 10 ? 2 : hi - lo <= 20 ? 4 : 5;
     const yw = scale(lo, hi, 140);
     const ticks = [];

@@ -59,8 +59,9 @@ def _runtime(hass: HomeAssistant):
 
 
 def _remember(runtime) -> None:
-    """Keep live requests on disk, so a power cut does not forget who asked."""
+    """Keep live requests (and their adaptive steps) on disk, so a power cut does not forget who asked."""
     runtime.store.requests = runtime.requests.dump()
+    runtime.store.steps = dict(runtime.requests.steps)
     runtime.store.schedule_save()
 
 
@@ -78,6 +79,10 @@ async def _request_heat(hass: HomeAssistant, call: ServiceCall) -> None:
         if err.domain not in warned:
             warned.add(err.domain)
             _LOGGER.warning("%s is not linked to the boiler; its heat requests are ignored until it is", err.domain)
+            from .decisions import log
+
+            log(hass, runtime.store, f"{err.domain} is not linked",
+                "It asked for heat, but its requests are ignored until it is linked (Settings → Linked modules)", "Boiler")
         raise ServiceValidationError(str(err)) from err
     except ValueError as err:
         raise ServiceValidationError(str(err)) from err

@@ -110,6 +110,10 @@ class BoilerCoordinator:
         self._locks = {"fast": asyncio.Lock(), "minute": asyncio.Lock(), "slow": asyncio.Lock()}
         self._send_lock = asyncio.Lock()  # one command on the bus at a time, in order
         self._deferred: Callable[[], None] | None = None
+        self._running: set[asyncio.Task] = set()  # ticks in progress, cancelled on unload
+        self._stopped = False
+        self.started_at: float | None = None
+        self.last_read_ok_at: float | None = None  # any reading at all, control on or off
         self.snapshot = Snapshot()
         self.last_command: Command | None = None
         self.last_sent_at: float | None = None
@@ -145,6 +149,15 @@ class BoilerCoordinator:
 
     async def async_start(self, now: float | None = None) -> None:
         now = dt_util.utcnow().timestamp() if now is None else now
+        self.started_at = now
+        task = asyncio.current_task()
+        self._running.add(task)
+        try:
+            await self._start(now)
+        finally:
+            self._running.discard(task)
+
+    async def _start(self, now: float) -> None:
         started = f"{DOMAIN}_restart_rule_applied"
         if not self.hass.data.get(started):
             # Once per Home Assistant run: a reload of the integration is not a restart.
@@ -161,20 +174,37 @@ class BoilerCoordinator:
             for every, tick in ((FAST_POLL, self.async_fast_tick), (MINUTE_POLL, self.async_minute_tick),
                                 (SLOW_POLL, self.async_slow_tick)):
                 async def run(when, tick=tick) -> None:
-                    await tick(when.timestamp())
+                    await self._run(tick, when.timestamp())
 
                 self._unsubs.append(async_track_time_interval(self.hass, run, timedelta(seconds=every)))
             self._unsubs.append(async_track_state_change_event(self.hass, [BOILER_TEST_CONTROL], self._boiler_test_changed))
         await self.async_minute_tick(now)
         await self.async_slow_tick(now)
 
+    async def _run(self, tick, now: float) -> None:
+        """A timer's tick, tracked so that unloading can cancel it mid-way."""
+        if self._stopped:
+            return
+        task = asyncio.current_task()
+        self._running.add(task)
+        try:
+            await tick(now)
+        finally:
+            self._running.discard(task)
+
     async def async_stop(self) -> None:
+        self._stopped = True  # nothing is read or sent from here on
         for unsub in self._unsubs:
             unsub()
         self._unsubs.clear()
         if self._deferred:
             self._deferred()
             self._deferred = None
+        running = [t for t in self._running if t is not asyncio.current_task()]
+        for task in running:
+            task.cancel()
+        if running:
+            await asyncio.gather(*running, return_exceptions=True)
 
     def _boiler_test_controls(self) -> bool:
         other = self.hass.states.get(BOILER_TEST_CONTROL)
@@ -219,14 +249,30 @@ class BoilerCoordinator:
         async_dispatcher_send(self.hass, SIGNAL_UPDATE)
 
     def resolved(self, now: float) -> list:
-        return self.requests.resolve(now, self.store.settings.adaptive, self.outdoor(), self.rooms())
+        resolved = self.requests.resolve(now, self.store.settings.adaptive, self.outdoor(), self.rooms())
+        self._keep_requests()
+        return resolved
+
+    def _keep_requests(self) -> None:
+        """Adaptive steps, and which requests are live, reach the disk as they change: a power cut
+        never unloads, and a request kept after it expired would be held again at every restart."""
+        changed = False
+        if self.requests.steps != self.store.steps:
+            self.store.steps = dict(self.requests.steps)
+            changed = True
+        live = {r["source"] for r in self.requests.dump()}
+        if live != {r.get("source") for r in self.store.requests}:
+            self.store.requests = self.requests.dump()
+            changed = True
+        if changed:
+            self.store.schedule_save()
 
     def _command(self, now: float) -> Command:
         return choose(self.resolved(now), self.store.settings, self.linked())
 
     async def async_request_changed(self, now: float | None = None, request_ended: bool = False) -> None:
         now = dt_util.utcnow().timestamp() if now is None else now
-        if not self.enabled:
+        if self._stopped or not self.enabled:
             return
         command = self._command(now)
         if should_send(command, self.last_command, now, self.last_sent_at, request_ended):
@@ -245,7 +291,7 @@ class BoilerCoordinator:
             self._deferred = async_call_later(self.hass, max(gap_end - now, 0.5), later)
 
     async def _send(self, command: Command, now: float, force: bool = False, log: bool = True) -> None:
-        if not force and not self.enabled:
+        if self._stopped or (not force and not self.enabled):
             return
         async with self._send_lock:
             try:
@@ -288,12 +334,14 @@ class BoilerCoordinator:
                    "ebusd had not loaded the boiler's messages (usually after a power cut); it was asked to "
                    + ("reload them, and readings are back" if ok else "reload them; trying again in 5 min"))
 
-    def _mark(self, replies: dict[str, str]) -> None:
+    def _mark(self, replies: dict[str, str], now: float | None = None) -> None:
         for name, reply in replies.items():
             if reply.startswith("ERR"):
                 self.snapshot.stale.add(name)
             else:
                 self.snapshot.stale.discard(name)
+                if now is not None:
+                    self.last_read_ok_at = now
 
     async def async_fast_tick(self, now: float | None = None) -> None:
         now = dt_util.utcnow().timestamp() if now is None else now
@@ -304,7 +352,7 @@ class BoilerCoordinator:
             r = await self._read(READS_FAST, max_age=FAST_POLL // 2)
             if all("element not found" in r[n] for n in ("Statenumber", "FlowTemp")):
                 await self._repair(now)
-            self._mark(r)
+            self._mark(r, now)
             s = self.snapshot
             s.status = ebusd.status(r["Statenumber"])
             s.flame = ebusd.flame(r["Flame"])
@@ -406,7 +454,7 @@ class BoilerCoordinator:
             return  # the previous tick is still talking to ebusd; never queue behind it
         async with lock, asyncio.timeout(TICK_TIMEOUT):
             r = await self._read(READS_MINUTE, max_age=MINUTE_POLL - 10)
-            self._mark(r)
+            self._mark(r, now)
             s = self.snapshot
             s.pressure = ebusd.number(r["WaterPressure"])
             s.pump = ebusd.number(r["PumpPower"])
@@ -441,7 +489,9 @@ class BoilerCoordinator:
         asked = self.last_command.flow if self.enabled and self.last_command else s.setpoint_d05
         gap = asked - s.flow if asked is not None and s.flow is not None else None
         since_ok = (now - self.last_ok_at) / 60 if self.last_ok_at is not None else None
+        heard = self.last_read_ok_at if self.last_read_ok_at is not None else self.started_at
+        since_read = (now - heard) / 60 if heard is not None else None
         return evaluate(
             now, lookup(s.fault) if s.fault else None, self.gap_since, gap, s.pressure,
-            self.state(now), since_ok, self.today() if self._day else None,
+            self.state(now), since_ok, self.today() if self._day else None, since_read,
         )

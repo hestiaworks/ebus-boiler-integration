@@ -35,6 +35,9 @@ SLOW_POLL = 600
 
 # Heat requests (contract).
 REQUEST_TTL = 600
+# After a restart, a saved request is held at least this long, so its requester
+# (renewing every 60 s) can renew it before the boiler hears 'nobody wants heat'.
+STARTUP_HOLD = 2 * SEND_INTERVAL
 REQUEST_KINDS = ("fixed", "radiator", "floor")
 
 # After a power cut or restart.
@@ -85,4 +88,4 @@ STORE_VERSION = 1
 # The page: a sidebar panel, like room_thermostat's. Bump the cache key with the manifest.
 PAGE_COMPONENT = "ebus-boiler-page"
 PAGE_URL_PATH = "boiler"
-PAGE_MODULE_URL = "/ebus_boiler/frontend/ebus-boiler-page.js?v=0.1.14"
+PAGE_MODULE_URL = "/ebus_boiler/frontend/ebus-boiler-page.js?v=0.1.15"

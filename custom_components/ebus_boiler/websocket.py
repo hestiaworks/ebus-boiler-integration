@@ -7,6 +7,7 @@ writes. Linked modules' data is read from their entities by unique id
 
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import asdict, replace
 from datetime import date, timedelta
@@ -139,8 +140,13 @@ def _house(snapshot, live, command) -> dict:
         detail = f"{who} {verb} asking for heat; {sent}."
     else:
         detail = f"Nothing is asking for heat; {sent}."
-    title, pill = {"heating": ("Heating", "Heating"), "hot_water": ("Making hot water", "Hot water"),
-                   "waiting": ("Waiting", "Waiting")}.get(phase, ("Idle", "Idle"))
+    if snapshot.status is None:
+        title, pill = "No status from the boiler", "Unknown"
+    else:
+        title, pill = {"heating": ("Heating", "Heating"), "hot_water": ("Making hot water", "Hot water"),
+                       "waiting": ("Waiting", "Waiting"), "idle": ("Idle", "Idle"),
+                       "protection": ("Protection", "Protection"), "service": ("Service", "Service"),
+                       }.get(phase, (f"Status {snapshot.status}", "Unknown"))
     return {"title": title, "pill": pill, "detail": detail}
 
 
@@ -242,6 +248,9 @@ async def ws_history(hass, connection, msg) -> None:
     if "start" in msg or "end" in msg:
         start, end = msg.get("start", msg.get("end")), msg.get("end", msg.get("start"))
         start, end = sorted((min(start, today), min(end, today)))
+    elif msg["range"] == "custom":
+        connection.send_error(msg["id"], "invalid_format", "A custom range needs a start and an end date")
+        return
     else:
         end = today - timedelta(days=1) if msg["range"] != "24h" else today
         start = end - timedelta(days=RANGES[msg["range"]] - 1)
@@ -292,20 +301,72 @@ async def ws_history(hass, connection, msg) -> None:
     })
 
 
-def _validate(data: dict) -> Settings:
-    adaptive = Adaptive(**{k: v for k, v in (data.get("adaptive") or {}).items() if k in Adaptive.__dataclass_fields__})
-    known = {k: v for k, v in data.items() if k in Settings.__dataclass_fields__ and k != "adaptive"}
-    settings = Settings(**known, adaptive=adaptive)
-    lo, hi = FLOW_LIMITS
+# Every number the page can save: (lowest, highest, what it is called), as on the page.
+_NUMBERS = {
+    "flow_low": (*FLOW_LIMITS, "Lowest flow"), "flow_high": (*FLOW_LIMITS, "Highest flow"),
+    "flow_unlinked": (*FLOW_LIMITS, "Flow when nothing is linked"), "flow_manual": (*FLOW_LIMITS, "Manual flow"),
+    "hot_water": (*HOT_WATER_RANGE, "Hot water"),
+    "adaptive.base": (*FLOW_LIMITS, "Radiator flow"), "adaptive.step": (0.5, 10, "Step"),
+    "adaptive.too_slow": (0, 2, "Too slow below"), "adaptive.wait_min": (5, 240, "Wait between steps"),
+    "adaptive.ceiling": (*FLOW_LIMITS, "Ceiling"), "adaptive.back_within": (0, 2, "Step back within"),
+}
+_SWITCHES = ("heating_allowed", "space_off_when_idle", "adaptive.enabled", "adaptive.weather_curve")
+
+
+def _number(value, path: str) -> float:
+    """A number as the page may send it: 42, 42.5, "42.5" or "42,5"."""
+    lo, hi, label = _NUMBERS[path]
+    number = None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        number = float(value)
+    elif isinstance(value, str):
+        try:
+            number = float(value.strip().replace(",", "."))
+        except ValueError:
+            number = None
+    if number is None or not math.isfinite(number):
+        raise vol.Invalid(f"{label}: enter a number", path=path.split("."))
+    if not lo <= number <= hi:
+        if path in ("flow_low", "flow_high", "flow_unlinked", "flow_manual"):
+            raise vol.Invalid(f"Flow temperatures must be {lo}–{hi} °C", path=[path])
+        if path == "hot_water":
+            raise vol.Invalid(f"Hot water must be {lo}–{hi} °C, the boiler's range", path=[path])
+        raise vol.Invalid(f"{label} must be {lo:g}–{hi:g}", path=path.split("."))
+    return number
+
+
+def _merge(current: dict, data: dict, base: dict | None) -> dict:
+    """The saved settings with the page's changes on top. With `base` (what the page loaded),
+    only what the page changed is taken, so a newer change from an entity is not undone."""
+    out = dict(current)
+    for key, value in data.items():
+        if key not in current:
+            continue
+        if isinstance(current[key], dict):
+            out[key] = _merge(current[key], value if isinstance(value, dict) else {},
+                              (base or {}).get(key) if base is not None else None)
+        elif base is None or key not in base or value != base[key]:
+            out[key] = value
+    return out
+
+
+def _validate(data: dict, current: Settings | None = None, base: dict | None = None) -> Settings:
+    merged = _merge(asdict(current or Settings()), data, base)
+    for path in _NUMBERS:
+        a, _, b = path.partition(".")
+        if b:
+            merged[a][b] = _number(merged[a][b], path)
+        else:
+            merged[a] = _number(merged[a], path)
+    for path in _SWITCHES:
+        a, _, b = path.partition(".")
+        if not isinstance(merged[a][b] if b else merged[a], bool):
+            raise vol.Invalid("This switch is on or off", path=path.split("."))
+    settings = Settings(**{**merged, "adaptive": Adaptive(**merged["adaptive"])})
     if settings.flow_mode not in ("auto", "manual"):
         raise vol.Invalid("The flow target is Auto or Manual", path=["flow_mode"])
-    for name in ("flow_low", "flow_high", "flow_unlinked", "flow_manual"):
-        if not lo <= getattr(settings, name) <= hi:
-            raise vol.Invalid(f"Flow temperatures must be {lo}–{hi} °C", path=[name])
     if settings.flow_low >= settings.flow_high:
         raise vol.Invalid("The lowest flow must be below the highest flow", path=["flow_low"])
-    if not HOT_WATER_RANGE[0] <= settings.hot_water <= HOT_WATER_RANGE[1]:
-        raise vol.Invalid("Hot water must be 35–55 °C, the boiler's range", path=["hot_water"])
     if settings.restart not in RESTART_OPTIONS:
         raise vol.Invalid("Unknown restart behaviour", path=["restart"])
     return settings
@@ -319,19 +380,17 @@ def ws_settings_get(hass, connection, msg) -> None:
 
 
 @websocket_api.require_admin
-@websocket_api.websocket_command({vol.Required("type"): "ebus_boiler/settings/save", vol.Required("settings"): dict})
+@websocket_api.websocket_command({vol.Required("type"): "ebus_boiler/settings/save", vol.Required("settings"): dict,
+                                  vol.Optional("base"): vol.Any(None, dict)})
 @websocket_api.async_response
 async def ws_settings_save(hass, connection, msg) -> None:
     runtime = _runtime(hass)
     try:
-        settings = _validate(msg["settings"])
+        settings = _validate(msg["settings"], runtime.store.settings, msg.get("base"))
     except vol.Invalid as err:
         # The field rides in the code, so the page can mark it; the message stays plain.
         path = ".".join(str(p) for p in (err.path or []))
         connection.send_error(msg["id"], f"invalid:{path}" if path else "invalid", err.msg)
-        return
-    except TypeError as err:
-        connection.send_error(msg["id"], "invalid", str(err))
         return
     runtime.store.settings = settings
     await runtime.store.async_save()

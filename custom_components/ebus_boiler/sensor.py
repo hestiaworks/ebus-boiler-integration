@@ -135,6 +135,11 @@ class StartsToday(BoilerEntity, SensorEntity):
         return day.starts_heating + day.starts_hot_water + day.starts_unclassified
 
     @property
+    def last_reset(self):
+        # The count starts again at local midnight; without this a TOTAL reads as one growing total.
+        return dt_util.start_of_local_day(self.coordinator._day) if self.coordinator._day else dt_util.start_of_local_day()
+
+    @property
     def extra_state_attributes(self):
         day = asdict(self.coordinator.today())
         return {k: day[k] for k in ("starts_heating", "starts_hot_water", "starts_unclassified", "fan_starts")}

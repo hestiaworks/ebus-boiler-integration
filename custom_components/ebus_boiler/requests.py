@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .const import REQUEST_KINDS
+from .const import REQUEST_KINDS, STARTUP_HOLD
 from .control import Adaptive, AdaptiveStep, Resolved, base_flow, next_step
 
 
@@ -64,15 +64,18 @@ class Requests:
     def dump(self) -> list[dict]:
         return [vars(r).copy() for r in self._requests.values()]
 
-    def restore(self, saved: list[dict], now: float) -> None:
-        """Requests saved before a restart, minus those that expired meanwhile."""
+    def restore(self, saved: list[dict], now: float, hold: float = STARTUP_HOLD) -> None:
+        """Requests saved before a restart. Each is kept at least `hold` seconds, even one that
+        expired while Home Assistant was down: its requester renews within 60 s, and until it
+        does the boiler must not hear 'nobody wants heat' and turn space heating off. One that
+        is not renewed drops out when the hold ends."""
         for raw in saved:
             try:
                 request = Request(**raw)
             except TypeError:
                 continue
-            if request.expires_at >= now:
-                self._requests[request.source] = request
+            request.expires_at = max(request.expires_at, now + hold)
+            self._requests[request.source] = request
 
     def cancel(self, source: str) -> bool:
         self.steps.pop(source, None)

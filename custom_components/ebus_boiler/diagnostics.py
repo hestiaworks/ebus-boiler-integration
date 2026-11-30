@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from .codes import Code
 from .const import (
     BOILER_REVERTS_AFTER,
+    FALLING_BACK_AFTER,
     GAP_C,
     GAP_CRIT_MIN,
     GAP_WARN_MIN,
@@ -42,6 +43,7 @@ def evaluate(
     control: ControlState,
     minutes_since_ok: float | None,
     today: Day | None,
+    minutes_since_read: float | None = None,
 ) -> list[Problem]:
     """`gap` is asked − delivered flow, and `gap_since` when it last rose above the limit while burning."""
     problems: list[Problem] = []
@@ -81,6 +83,13 @@ def evaluate(
         problems.append(Problem("ebusd", "warning",
                                 f"No command for {minutes} min" if minutes is not None else "No command sent yet",
                                 detail))
+
+    elif minutes_since_read is not None and minutes_since_read >= FALLING_BACK_AFTER / 60:
+        # Control off (or still sending): no readings is a problem of its own.
+        minutes = int(minutes_since_read)
+        problems.append(Problem("ebusd", "warning", f"ebusd not answering for {minutes} min",
+                                "No readings from the boiler. Check that the ebusd add-on is running "
+                                "and its adapter is connected."))
 
     if today is not None:
         if today.at_minimum_share is not None and today.at_minimum_share >= MINIMUM_SHARE_INFO:
