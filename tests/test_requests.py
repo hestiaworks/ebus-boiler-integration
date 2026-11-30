@@ -105,7 +105,7 @@ def test_drop_domain():
     assert [x.source for x in r.live(0)] == ["underfloor_heating.floor_minimum"]
 
 
-# ---- 0.1.18: a minimum flow on any request ---------------------------------------------------------
+# ---- 0.1.17: a minimum flow on any request ---------------------------------------------------------
 
 
 def test_a_radiator_request_with_a_flow_gets_at_least_that_flow():
