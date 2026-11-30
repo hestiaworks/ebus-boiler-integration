@@ -45,6 +45,8 @@ from .requests import Requests
 from .stats import Day, Sample, StartDetector, summarise_day
 from .store import BoilerStore, LogEntry
 
+SEND_TRIES = 3  # a write ebusd did not take is tried again, this many times in all
+SEND_RETRY_S = 5
 TICK_TIMEOUT = 45  # a tick that takes longer is abandoned; the next one starts fresh
 REPAIR_GAP = 300  # at most one ebusd config reload every 5 min
 
@@ -294,11 +296,21 @@ class BoilerCoordinator:
         if self._stopped or (not force and not self.enabled):
             return
         async with self._send_lock:
-            try:
-                ok = await self.client.send(command)
-            except (OSError, TimeoutError, ValueError) as err:
-                _LOGGER.debug("SetModeOverride not sent: %s", err)
-                ok = False
+            ok = False
+            for attempt in range(SEND_TRIES):
+                if attempt:
+                    # A busy or weak link to the adapter misses a write now and then; the
+                    # next try a few seconds later usually goes through.
+                    await asyncio.sleep(SEND_RETRY_S)
+                    if self._stopped:
+                        return
+                try:
+                    ok = await self.client.send(command)
+                except (OSError, TimeoutError, ValueError) as err:
+                    _LOGGER.debug("SetModeOverride not sent: %s", err)
+                    ok = False
+                if ok:
+                    break
         if not ok:
             return
         previous = self.last_command

@@ -455,6 +455,13 @@ const fmtRange = (a, b) => {
 const minIso = (a, b) => (a < b ? a : b);
 const maxIso = (a, b) => (a > b ? a : b);
 
+// What each control state means, for the (i) beside the pill. The current one comes first.
+const CONTROL_EXPLAIN = {
+  controlled: "Controlled — Home Assistant sends the boiler its flow temperature every minute, and the last one arrived less than 3 min ago.",
+  falling_back: "Falling back — Home Assistant is still in control, but no command has arrived for 3 min or more (ebusd or the eBUS adapter did not answer). The boiler keeps the last command for about 15 min, so the house stays warm; only after that does it return to its own settings. A short spell is usually a busy or weak Wi-Fi link to the adapter and clears on its own.",
+  own_settings: "Own settings — control is switched off. Nothing is sent, and the boiler runs on its own buttons and room-thermostat terminals.",
+};
+
 const CONTROL = {
   controlled: ["Controlled", "status online", "Controlled by Home Assistant", "Setpoint sent every 60 s. The boiler follows it."],
   own_settings: ["Own settings", "status offline", "Boiler's own settings", "Control is off. The boiler runs on its own buttons."],
@@ -517,6 +524,20 @@ class EbusBoilerPage extends HTMLElement {
       const sb = e.target.closest(".sb");
       if (sb) { if (e.detail === 0) this._stepBy(sb, Number(sb.dataset.sb)); return; }
       this._click(e);
+    });
+    // On a computer an (i) opens while the mouse rests on it; a tap still pins it open.
+    this._root.addEventListener("pointerover", (e) => {
+      if (e.pointerType !== "mouse") return;
+      const b = e.target.closest(".info");
+      if (b && this._s.openInfo !== b.dataset.v) { this._hoverInfo = b.dataset.v; this._set({ openInfo: b.dataset.v }); }
+    });
+    this._root.addEventListener("pointerout", (e) => {
+      if (e.pointerType !== "mouse" || !this._hoverInfo) return;
+      const w = e.target.closest(".info-wrap");
+      if (w && !w.contains(e.relatedTarget)) {
+        if (this._s.openInfo === this._hoverInfo) this._set({ openInfo: null });
+        this._hoverInfo = null;
+      }
     });
     this._root.addEventListener("pointerdown", (e) => { if (e.target.closest(".sb")) this._holdStart(e); else this._chartDown(e); });
     for (const ev of ["pointerup", "pointercancel", "pointerleave"]) this._root.addEventListener(ev, () => this._holdStop());
@@ -721,7 +742,11 @@ class EbusBoilerPage extends HTMLElement {
     const act = el.dataset.act;
     const v = el.dataset.v;
     if (act === "tab") this._set({ tab: v, openInfo: null });
-    else if (act === "info") this._set({ openInfo: this._s.openInfo === v ? null : v });
+    else if (act === "info") {
+      // A tap on an (i) the mouse already opened keeps it open.
+      if (this._hoverInfo === v) { this._hoverInfo = null; this._render(); }
+      else this._set({ openInfo: this._s.openInfo === v ? null : v });
+    }
     else if (act === "close") this._set({ openInfo: null });
     else if (act === "series") {
       const h = this._s.hidden;
@@ -901,7 +926,7 @@ class EbusBoilerPage extends HTMLElement {
   _info(id, label, explain, right = false) {
     const open = this._s.openInfo === id;
     return `<span class="info-wrap"><button class="info" data-act="info" data-v="${esc(id)}" aria-label="Explain ${esc(label)}">i</button>${
-      open ? `<div class="dd-scrim" data-act="close"></div><div class="info-pop${right ? " r" : ""}" role="dialog"><b>${esc(label)}</b>${esc(explain)}</div>` : ""}</span>`;
+      open ? `${this._hoverInfo === id ? "" : `<div class="dd-scrim" data-act="close"></div>`}<div class="info-pop${right ? " r" : ""}" role="dialog"><b>${esc(label)}</b>${esc(explain).replaceAll("\n", "<br>")}</div>` : ""}</span>`;
   }
 
   _notLinked(text, domain) {
@@ -961,7 +986,8 @@ class EbusBoilerPage extends HTMLElement {
     const right = this._s.tab === "Settings"
       ? this._saveBar()
       : `<span class="small hide-sm">Protherm Jaguar Condens 18/24</span><span class="id" title="ebusd · bai">bai · 08</span>`;
-    return `<div class="appbar"><span class="mark"></span><div class="appname">Boiler</div><span class="${cls}">${pill}</span><span class="spacer"></span>${right}</div>`;
+    const explain = [state, ...Object.keys(CONTROL_EXPLAIN).filter((k) => k !== state)].map((k) => CONTROL_EXPLAIN[k]).join("\n\n");
+    return `<div class="appbar"><span class="mark"></span><div class="appname">Boiler</div><span class="${cls}">${pill}</span>${this._info("control", "Control", explain)}<span class="spacer"></span>${right}</div>`;
   }
 
   _tabs() {

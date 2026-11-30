@@ -65,3 +65,11 @@ async def boiler(hass, fake_ebusd):
     yield entry
     await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
+
+
+@pytest.fixture(autouse=True)
+def _no_send_retry_wait(monkeypatch):
+    """A missed write is tried again after 5 s; tests need not wait for it."""
+    from custom_components.ebus_boiler import coordinator
+
+    monkeypatch.setattr(coordinator, "SEND_RETRY_S", 0)
