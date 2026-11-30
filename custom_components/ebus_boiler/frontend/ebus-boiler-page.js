@@ -1177,12 +1177,13 @@ class EbusBoilerPage extends HTMLElement {
     while (cm > 0 && A.stat[cm] == null) cm--;
     const code = A.stat[cm];
     const cinfo = code && this._codes?.status?.[code];
+    // The readout lists only what the legend shows.
     const vals = [
-      ["Flow", f1(A.flow[cm]), "sw", "background:var(--c-flow)"],
-      ["Return", f1(A.ret[cm]), "sw", "background:var(--c-return)"],
-      ["Set", A.set[cm] != null ? Math.round(A.set[cm]) : "—", "sw dash", ""],
-      ["Burner", A.mod[cm] ? A.mod[cm] + " %" : "off", "sw box", A.phase[cm] === "w" ? "background:var(--c-hw)" : "background:var(--c-flame)"],
-    ];
+      ["flow", "Flow", f1(A.flow[cm]), "sw", "background:var(--c-flow)"],
+      ["ret", "Return", f1(A.ret[cm]), "sw", "background:var(--c-return)"],
+      ["set", "Set", A.set[cm] != null ? Math.round(A.set[cm]) : "—", "sw dash", ""],
+      ["burner", "Burner", A.mod[cm] ? A.mod[cm] + " %" : "off", "sw box", A.phase[cm] === "w" ? "background:var(--c-hw)" : "background:var(--c-flame)"],
+    ].filter(([id]) => !hidden.has(id)).map(([, ...rest]) => rest);
     if (hasFloor && !hidden.has("floor")) {
       vals.push(["Floor supply", f1(A.fsup[cm]), "sw", "background:var(--c-fsup)"], ["Floor return", f1(A.fret[cm]), "sw", "background:var(--c-fret)"]);
     }

@@ -88,4 +88,4 @@ STORE_VERSION = 1
 # The page: a sidebar panel, like room_thermostat's. Bump the cache key with the manifest.
 PAGE_COMPONENT = "ebus-boiler-page"
 PAGE_URL_PATH = "boiler"
-PAGE_MODULE_URL = "/ebus_boiler/frontend/ebus-boiler-page.js?v=0.1.17"
+PAGE_MODULE_URL = "/ebus_boiler/frontend/ebus-boiler-page.js?v=0.1.18"
