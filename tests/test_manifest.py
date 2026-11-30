@@ -24,7 +24,7 @@ def _png_size(path: Path) -> tuple[int, int]:
 def test_domain_and_version():
     manifest = _manifest()
     assert manifest["domain"] == "ebus_boiler"
-    assert manifest["version"] == "0.1.18"
+    assert manifest["version"] == "0.1.19"
     assert manifest["config_flow"] is True
 
 

@@ -3,17 +3,31 @@
 // last person to update it.
 (() => {
   const now = Date.now() / 1000;
-  const chart = [];
-  for (let m = 24 * 60; m >= 0; m--) {
-    const t = now - m * 60;
-    const cyc = m % 75;
+  // One reading a minute for any moment, so every window (and its comparison) has data: a burn
+  // every 75 min, a hot tap every 4 h, quieter at night.
+  const at = (t) => {
+    const m = Math.floor(t / 60), cyc = ((m % 75) + 75) % 75, night = new Date(t * 1000).getHours() < 6;
     let status = "S.00", mod = 0, flow = 34 - (cyc - 30) * 0.05, ret = 30;
-    if (cyc < 18) { status = cyc < 1 ? "S.03" : "S.04"; mod = 32 + (cyc % 5); flow = 36 + cyc * 0.45; ret = 31 + cyc * 0.25; }
-    else if (cyc < 20) { status = "S.07"; flow = 43; ret = 35; }
-    else if (cyc < 33) { status = "S.08"; flow = 41 - (cyc - 20) * 0.3; ret = 34; }
+    if (!night && cyc < 18) { status = cyc < 1 ? "S.03" : "S.04"; mod = 32 + (cyc % 5); flow = 36 + cyc * 0.45; ret = 31 + cyc * 0.25; }
+    else if (!night && cyc < 20) { status = "S.07"; flow = 43; ret = 35; }
+    else if (!night && cyc < 33) { status = "S.08"; flow = 41 - (cyc - 20) * 0.3; ret = 34; }
     if (m % 240 > 228 && m % 240 < 232) { status = "S.14"; mod = 70; }
-    chart.push({ t, flow, ret, fsup: 30 + (cyc < 25 ? 1 : 0), fret: 27.5, set: 42, mod, status, phase: status === "S.14" ? "hot_water" : "heating" });
-  }
+    return { t, flow, ret, fsup: 30 + (cyc < 25 ? 1 : 0), fret: 27.5, set: night ? 30 : 42, mod, status, phase: status === "S.14" ? "hot_water" : "heating" };
+  };
+  const BURN = { "S.04": 1, "S.14": 1, "S.03": 0 };
+  // As the server does: one point a minute, or one per `step` minutes with a burn anywhere in it showing.
+  const pointsFor = (start, end, step) => {
+    const out = [];
+    for (let t = start + step * 60; t <= end + 1; t += step * 60) {
+      if (step === 1) { out.push(at(t)); continue; }
+      const group = Array.from({ length: step }, (_, k) => at(t - k * 60));
+      const burn = group.find((p) => BURN[p.status]);
+      const mean = (k) => Math.round(group.reduce((s, p) => s + p[k], 0) / step * 10) / 10;
+      out.push({ ...(burn || group[0]), t, flow: mean("flow"), ret: mean("ret"), fsup: mean("fsup"), fret: mean("fret") });
+    }
+    return out;
+  };
+  const chart = pointsFor(now - 86400, now, 1);
   const data = {
     now: {
       status: { code: "S.04", label: "Heating: burner on", phase: "heating", explain: "Normal heating. The flame is on and hot water is going to the radiators and floor." },
@@ -58,21 +72,53 @@
     base_kpis: { heating_starts_per_day: 48, median_heating_burn: 3.4, heating_duty: 0.11, median_pause: 13, hot_water_starts_per_day: 19, burner_pct_while_burning: 41, at_minimum_share: 0.64 },
     starts_per_day: [6, 5, 4, 3, 2, 1, 0].map((a, i) => ({ date: iso(a), heating: [10, 12, 9, 11, 13, 10, 11][i], hot_water: [16, 18, 15, 17, 20, 19, 17][i], unclassified: [2, 1, 0, 3, 1, 2, 1][i], approximate: false, source: "module" })),
     burns: { under_5: 0.09, "5_15": 0.34, over_15: 0.57 }, base_burns: null,
-    log: data.log, counters: { ignitions: 27190, fan_hours: 801, heating_hours: 668 }, day_chart: chart, heat_split: null,
+    log: data.log, counters: { ignitions: 27190, fan_hours: 801, heating_hours: 668 }, heat_split: null,
   };
   const codes = { status: codes0.status, fault: { "F.22": { label: "Water pressure too low", explain: "Too little water in the system.", who: "you", action: "Top up to 1.0-1.4 bar." }, "F.28": { label: "Ignition failed", explain: "The burner did not light.", who: "you", action: "Check the gas tap." } },
     diagnostic: { "d.02": { label: "Max anti-cycling pause", explain: "Longest pause before the burner may relight." }, "d.01": { label: "Pump overrun after heating", explain: "Minutes." }, "d.71": { label: "Max heating flow", explain: "30-75 °C." }, "d.88": { label: "Hot water start flow", explain: "0 = 1.5 l/min." }, "d.14": { label: "Pump mode", explain: "0 = auto." }, "d.17": { label: "Control on flow or return", explain: "0 = flow." } } };
-  // The History chart: seven days at one point every 5 minutes, ending now.
-  const week = [];
-  for (let k = 7 * 288; k >= 1; k--) {
-    const t = now - (k - 1) * 300, cyc = Math.floor(k * 5) % 75, night = new Date(t * 1000).getHours() < 6;
-    const burning = !night && cyc < 18, hw = k % 48 === 3;
-    week.push({ t, flow: burning ? 40 + (cyc % 9) : 33, ret: burning ? 34 + (cyc % 5) : 30, set: night ? 30 : 40,
-      mod: hw ? 70 : burning ? 33 : 0, status: hw ? "S.14" : burning ? "S.04" : night ? "S.00" : "S.08", phase: null });
-  }
-  window.PREVIEW_ANSWERS = { "ebus_boiler/history": history, "ebus_boiler/chart": { start: now - 7 * 86400, end: now, step: 5, points: week } };
+  // ebus_boiler/chart as the server answers it: days (local midnights) or a window in seconds, and
+  // with `compare` the earlier window on the same buckets.
+  const midnight = (iso) => new Date(iso + "T00:00").getTime() / 1000;
+  const addD = (iso, n) => { const d = new Date(iso + "T12:00"); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); };
+  const chartAnswer = (msg) => {
+    let start, end, cStart = null;
+    if (typeof msg.start === "number") {
+      start = msg.start; end = Math.min(msg.end, Date.now() / 1000);
+      const shift = { previous: end - start, day: 86400, week: 7 * 86400 }[msg.compare];
+      if (shift) cStart = start - shift;
+    } else {
+      const [a, b] = [msg.start, msg.end].sort();
+      start = midnight(a); end = Math.min(midnight(addD(b, 1)), Date.now() / 1000);
+      const n = Math.round((midnight(b) - midnight(a)) / 86400) + 1;
+      const kind = msg.compare === "default" ? "before_module" : msg.compare;
+      const last = kind === "previous" ? addD(a, -1) : kind === "custom" ? msg.compare_end : kind === "before_module" ? history.base_range[1] : null;
+      if (last) cStart = midnight(addD(last, -(n - 1)));
+    }
+    const minutes = (end - start) / 60, step = minutes / 1440 <= 2 ? 1 : minutes / 1440 <= 8 ? 5 : minutes / 1440 <= 31 ? 15 : 60;
+    const res = { start, end, step, points: pointsFor(start, end, step), compare: null };
+    if (cStart != null) res.compare = { kind: msg.compare, start: cStart, end: cStart + (end - start), step, points: pointsFor(cStart, cStart + (end - start), step) };
+    return res;
+  };
+  const historyAnswer = (msg) => {
+    const range = msg.start ? [msg.start, msg.end].sort() : history.range;
+    const n = Math.round((midnight(range[1]) - midnight(range[0])) / 86400) + 1;
+    const day = (date, k) => ({ date, heating: 8 + ((k * 7) % 6), hot_water: 15 + ((k * 5) % 6), unclassified: k % 3, approximate: false, source: "module" });
+    const none = msg.compare === "none";
+    const baseEnd = msg.compare === "previous" ? addD(range[0], -1) : msg.compare === "custom" ? msg.compare_end : history.base_range[1];
+    return { ...history, range, compare: none ? "none" : msg.compare || "before_module",
+      base_range: none ? null : history.base_range, base_kpis: none ? null : history.base_kpis,
+      starts_per_day: Array.from({ length: n }, (_, k) => day(addD(range[0], k), k)).filter((d) => d.date <= iso(0)),
+      base_starts_per_day: none ? null : Array.from({ length: n }, (_, k) => ({ ...day(addD(baseEnd, k - n + 1), k + 3), heating: 30 + (k % 4) * 6, approximate: true })) };
+  };
+  window.PREVIEW_ANSWERS = { "ebus_boiler/history": historyAnswer, "ebus_boiler/chart": chartAnswer };
   window.PREVIEW_HASS = {
     connection: { subscribeMessage: async (cb) => { window.__push = () => cb({ ...data, now: { ...data.now, flow: data.now.flow + Math.random() } }); setTimeout(() => cb(data), 0); return () => {}; } },
-    callWS: async (msg) => (msg.type === "ebus_boiler/codes" ? codes : msg.type === "ebus_boiler/settings/get" ? settings : window.PREVIEW_ANSWERS?.[msg.type] ?? {}),
+    config: { time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone },
+    callWS: async (msg) => {
+      if (msg.type === "ebus_boiler/codes") return codes;
+      if (msg.type === "ebus_boiler/settings/get") return settings;
+      const a = window.PREVIEW_ANSWERS?.[msg.type];
+      return typeof a === "function" ? a(msg) : a ?? {};
+    },
   };
 })();

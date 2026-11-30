@@ -119,7 +119,7 @@ async def test_link_calls_the_other_module(hass, boiler, hass_ws_client):
     hass.services.async_register("room_thermostat", "link", other_link, supports_response=SupportsResponse.ONLY)
     client = await hass_ws_client(hass)
     await ask(client, 1, "link", domain="room_thermostat")
-    assert calls == [{"domain": "ebus_boiler", "entry_id": boiler.entry_id, "version": "0.1.18"}]
+    assert calls == [{"domain": "ebus_boiler", "entry_id": boiler.entry_id, "version": "0.1.19"}]
     assert rt(hass, boiler).store.links["room_thermostat"] == Link("rt-entry", "0.17.0")
 
 
@@ -317,3 +317,104 @@ async def test_a_refused_save_names_the_field(hass, boiler, hass_ws_client):
     await client.send_json({"id": 3, "type": "ebus_boiler/settings/save", "settings": {**settings, "flow_low": 60, "flow_high": 50}})
     err = (await client.receive_json())["error"]
     assert err["code"] == "invalid:flow_low"
+
+
+# ---- 0.1.19: every chart compares with an earlier period on the same buckets ----------------------
+
+def _minutes(runtime, now, hours):
+    """The live chart, one point a minute for `hours` back from now."""
+    runtime.coordinator.chart.clear()
+    runtime.coordinator.chart.extend({"t": now - m * 60, "flow": 40 + m % 7, "ret": 35, "set": 40, "mod": 0, "status": "S.00",
+                                      "phase": "idle"} for m in range(hours * 60, -1, -1))
+
+
+async def test_chart_takes_a_window_in_seconds_and_compares_the_previous_one(hass, boiler, hass_ws_client):
+    runtime = rt(hass, boiler)
+    now = time.time()
+    _minutes(runtime, now, 13)
+    client = await hass_ws_client(hass)
+    result = await ask(client, 1, "chart", start=now - 6 * 3600, end=now, compare="previous")
+    assert abs(result["start"] - (now - 6 * 3600)) < 1 and result["end"] <= time.time() + 1
+    assert result["step"] == 1 and 358 <= len(result["points"]) <= 361
+    cmp = result["compare"]
+    assert cmp["kind"] == "previous" and cmp["step"] == result["step"]
+    assert abs((result["start"] - cmp["start"]) - 6 * 3600) < 1 and abs((result["end"] - cmp["end"]) - 6 * 3600) < 1
+    assert 358 <= len(cmp["points"]) <= 361
+    assert all(cmp["start"] < p["t"] <= cmp["end"] + 1 for p in cmp["points"])
+
+
+async def test_chart_compares_the_same_hours_a_day_or_a_week_before(hass, boiler, hass_ws_client):
+    now = time.time()
+    client = await hass_ws_client(hass)
+    for n, (kind, shift) in enumerate((("day", 86400), ("week", 7 * 86400)), 1):
+        result = await ask(client, n, "chart", start=now - 6 * 3600, end=now, compare=kind)
+        assert result["compare"]["kind"] == kind
+        assert abs((result["start"] - result["compare"]["start"]) - shift) < 1
+
+
+async def test_chart_without_compare_has_none(hass, boiler, hass_ws_client):
+    now = time.time()
+    today = date.today().isoformat()
+    client = await hass_ws_client(hass)
+    assert (await ask(client, 1, "chart", start=now - 3600, end=now))["compare"] is None
+    assert (await ask(client, 2, "chart", start=today, end=today, compare="none"))["compare"] is None
+    # No takeover yet: there is no "before this module" to compare with.
+    assert (await ask(client, 3, "chart", start=today, end=today, compare="before_module"))["compare"] is None
+
+
+async def test_chart_days_compare_the_days_before_on_the_same_buckets(hass, boiler, hass_ws_client):
+    from homeassistant.util import dt as dt_util
+
+    today = dt_util.now().date()
+    s = (today - timedelta(days=9)).isoformat()
+    e = (today - timedelta(days=3)).isoformat()
+    client = await hass_ws_client(hass)
+    result = await ask(client, 1, "chart", start=s, end=e, compare="previous")
+    cmp = result["compare"]
+    assert cmp["kind"] == "previous" and cmp["step"] == result["step"] == 5
+    assert cmp["start"] == dt_util.start_of_local_day(today - timedelta(days=16)).timestamp()
+    assert cmp["end"] - cmp["start"] == result["end"] - result["start"]
+    # "default" chooses as the History numbers do: no takeover, so the previous period.
+    assert (await ask(client, 2, "chart", start=s, end=e, compare="default"))["compare"]["kind"] == "previous"
+
+
+async def test_chart_custom_compare_lines_up_with_the_end_of_that_range(hass, boiler, hass_ws_client):
+    from homeassistant.util import dt as dt_util
+
+    today = dt_util.now().date()
+    cs, ce = (today - timedelta(days=30)).isoformat(), (today - timedelta(days=20)).isoformat()
+    day = (today - timedelta(days=2)).isoformat()
+    client = await hass_ws_client(hass)
+    result = await ask(client, 1, "chart", start=day, end=day, compare="custom", compare_start=cs, compare_end=ce)
+    assert result["compare"]["start"] == dt_util.start_of_local_day(today - timedelta(days=20)).timestamp()
+    assert result["compare"]["end"] - result["compare"]["start"] == result["end"] - result["start"]
+
+
+async def test_chart_refuses_a_window_that_ends_before_it_starts(hass, boiler, hass_ws_client):
+    now = time.time()
+    client = await hass_ws_client(hass)
+    for n, data in enumerate([{"start": now, "end": now - 3600}, {"start": now - 3600, "end": now, "compare": "lastyear"},
+                              {"start": "2026-11-20", "end": "2026-11-21", "compare": "custom"}], 1):
+        await client.send_json({"id": n, "type": "ebus_boiler/chart", **data})
+        message = await client.receive_json()
+        assert not message["success"], data
+
+
+async def test_history_lines_the_comparison_days_up_with_this_period(hass, boiler, hass_ws_client):
+    runtime = rt(hass, boiler)
+    today = date.today()
+    for i in range(0, 20):
+        d = (today - timedelta(days=i)).isoformat()
+        runtime.store.days[d] = a_day(d, i)
+    s = (today - timedelta(days=2)).isoformat()
+    client = await hass_ws_client(hass)
+    result = await ask(client, 1, "history", start=s, end=today.isoformat(), compare="previous")
+    assert [d["date"] for d in result["base_starts_per_day"]] == [(today - timedelta(days=k)).isoformat() for k in (5, 4, 3)]
+    assert [d["heating"] for d in result["base_starts_per_day"]] == [5, 4, 3]
+    # A comparison shorter than the period: its days line up with this period's last days.
+    one = (today - timedelta(days=15)).isoformat()
+    result = await ask(client, 2, "history", start=s, end=today.isoformat(), compare="custom", compare_start=one, compare_end=one)
+    assert result["base_starts_per_day"][:2] == [None, None]
+    assert result["base_starts_per_day"][2]["date"] == one and result["base_starts_per_day"][2]["heating"] == 15
+    result = await ask(client, 3, "history", start=s, end=today.isoformat(), compare="none")
+    assert result["base_starts_per_day"] is None

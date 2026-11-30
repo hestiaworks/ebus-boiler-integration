@@ -203,6 +203,11 @@ def _period(store_days: dict, start: date, end: date) -> list:
     return [store_days[d] for d in sorted(store_days) if start.isoformat() <= d <= end.isoformat()]
 
 
+def _starts(d) -> dict:
+    return {"date": d.date, "heating": d.starts_heating, "hot_water": d.starts_hot_water,
+            "unclassified": d.starts_unclassified, "approximate": d.approximate, "source": d.source}
+
+
 def _iso(value: str) -> date:
     try:
         return date.fromisoformat(value)
@@ -210,26 +215,118 @@ def _iso(value: str) -> date:
         raise vol.Invalid(f"{value!r} is not a date (YYYY-MM-DD)") from err
 
 
+def _day_or_moment(value):
+    """A chart edge: a day (YYYY-MM-DD, whole local days) or a moment (seconds since the epoch)."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if not math.isfinite(value):
+            raise vol.Invalid("not a moment")
+        return float(value)
+    return _iso(value)
+
+
+# How far back an earlier window of seconds lies, by its name on the page.
+SHIFTS = {"day": 86400, "week": 7 * 86400}
+
+
+def _takeover_day(store) -> date | None:
+    return dt_util.as_local(dt_util.utc_from_timestamp(store.takeover_at)).date() if store.takeover_at else None
+
+
+def _base_range(msg: dict, start: date, end: date, today: date, takeover: date | None) -> tuple[str, tuple | None]:
+    """The comparison days History and its charts use: (what it is, (first, last) or None).
+
+    Raises vol.Invalid when a custom comparison has no dates.
+    """
+    compare = msg.get("compare", "default") or "none"
+    if compare == "default":
+        compare = "before_module" if takeover and (today - takeover).days <= BEFORE_MODULE_DEFAULT_DAYS else "previous"
+    if compare == "before_module" and takeover:
+        return compare, (BEFORE_MODULE_FROM, takeover - timedelta(days=1))
+    if compare == "previous":
+        span = (end - start).days + 1
+        return compare, (start - timedelta(days=span), start - timedelta(days=1))
+    if compare == "custom":
+        if "compare_start" not in msg or "compare_end" not in msg:
+            raise vol.Invalid("A custom comparison needs compare_start and compare_end")
+        return compare, tuple(sorted((min(msg["compare_start"], today), min(msg["compare_end"], today))))
+    return "none", None
+
+
+def _aligned_days(start: date, end: date, base_range: tuple) -> list[date | None]:
+    """The comparison day under each day of this period: counted back from the comparison's last
+    day, so its latest days sit under this period's latest; None where the comparison has run out."""
+    n = (end - start).days + 1
+    first, last = base_range
+    out = []
+    for k in range(n):
+        d = last - timedelta(days=n - 1 - k)
+        out.append(d if d >= first else None)
+    return out
+
+
 @websocket_api.require_admin
 @websocket_api.websocket_command({
     vol.Required("type"): "ebus_boiler/chart",
-    vol.Required("start"): _iso, vol.Required("end"): _iso,
+    vol.Required("start"): _day_or_moment, vol.Required("end"): _day_or_moment,
+    vol.Optional("compare"): vol.Any(None, vol.In(["default", "before_module", "previous", "custom", "none", "day", "week"])),
+    vol.Optional("compare_start"): _iso, vol.Optional("compare_end"): _iso,
 })
 @websocket_api.async_response
 async def ws_chart(hass, connection, msg) -> None:
-    """The temperature chart for the History period, from the recorder."""
+    """A temperature chart from the recorder: whole days (History, Custom) or a window in seconds
+    (Now's last hours). With `compare`, the same chart for an earlier window on the same buckets."""
     from .backfill import OLD_CHART_IDS, chart_for_period, chart_step, floor_chart_ids, own_chart_ids
 
     runtime = _runtime(hass)
     today = dt_util.now().date()
-    first, last = sorted((min(msg["start"], today), min(msg["end"], today)))
-    start = dt_util.start_of_local_day(first)
-    end = min(dt_util.start_of_local_day(last + timedelta(days=1)), dt_util.now())
+    a, b = msg["start"], msg["end"]
+    if isinstance(a, float) != isinstance(b, float):
+        connection.send_error(msg["id"], "invalid_format", "start and end are both days or both moments")
+        return
+    compare = msg.get("compare") or "none"
+    if isinstance(a, float):
+        now = dt_util.utcnow().timestamp()
+        if not a < min(b, now):
+            connection.send_error(msg["id"], "invalid_format", "The window must end after it starts, and start before now")
+            return
+        start, end = dt_util.utc_from_timestamp(a), dt_util.utc_from_timestamp(min(b, now))
+        if compare not in ("none", "previous", "day", "week"):
+            connection.send_error(msg["id"], "invalid_format", "A window in seconds compares with previous, day or week")
+            return
+        shift = None if compare == "none" else (end - start) if compare == "previous" else timedelta(seconds=SHIFTS[compare])
+        c_start = start - shift if shift else None
+    else:
+        first, last = sorted((min(a, today), min(b, today)))
+        start = dt_util.start_of_local_day(first)
+        end = min(dt_util.start_of_local_day(last + timedelta(days=1)), dt_util.now())
+        if compare in ("day", "week"):
+            connection.send_error(msg["id"], "invalid_format", "Whole days compare with previous, before_module or custom")
+            return
+        try:
+            compare, base_range = _base_range({**msg, "compare": compare}, first, last, today,
+                                              _takeover_day(runtime.store))
+        except vol.Invalid as err:
+            connection.send_error(msg["id"], "invalid_format", str(err))
+            return
+        # The comparison's days under this period's, counted back from its last day (as _aligned_days).
+        c_start = dt_util.start_of_local_day(base_range[1] - timedelta(days=(last - first).days)) if base_range else None
     own = {**own_chart_ids(hass, runtime.entry.entry_id), **floor_chart_ids(hass, runtime.store.links)}
-    points, step = await chart_for_period(hass, own, OLD_CHART_IDS, start, end)
-    if not points and step == chart_step(1) and last == today:
-        points = [p for p in runtime.coordinator.chart if start.timestamp() <= p["t"] <= end.timestamp()]
-    connection.send_result(msg["id"], {"start": start.timestamp(), "end": end.timestamp(), "step": step, "points": points})
+
+    async def chart(s, e):
+        points, step = await chart_for_period(hass, own, OLD_CHART_IDS, s, e)
+        if not points and step == chart_step(1):
+            # One point a minute: the last day is also in memory, for when the recorder has none.
+            points = [p for p in runtime.coordinator.chart if s.timestamp() < p["t"] <= e.timestamp()]
+        return points, step
+
+    points, step = await chart(start, end)
+    result = {"start": start.timestamp(), "end": end.timestamp(), "step": step, "points": points, "compare": None}
+    if c_start is not None:
+        c_end = c_start + (end - start)
+        c_points, c_step = await chart(c_start, c_end)
+        result["compare"] = {"kind": compare, "start": c_start.timestamp(), "end": c_end.timestamp(), "step": c_step,
+                             "points": c_points}
+    connection.send_result(msg["id"], result)
 
 
 @websocket_api.require_admin
@@ -258,22 +355,11 @@ async def ws_history(hass, connection, msg) -> None:
     if c._day:
         days[c.today().date] = c.today()
     current = _period(days, start, end)
-    takeover = dt_util.as_local(dt_util.utc_from_timestamp(store.takeover_at)).date() if store.takeover_at else None
-    compare = msg.get("compare", "default") or "none"
-    if compare == "default":
-        compare = "before_module" if takeover and (today - takeover).days <= BEFORE_MODULE_DEFAULT_DAYS else "previous"
-    if compare == "before_module" and takeover:
-        base_range = (BEFORE_MODULE_FROM, takeover - timedelta(days=1))
-    elif compare == "previous":
-        span = (end - start).days + 1
-        base_range = (start - timedelta(days=span), start - timedelta(days=1))
-    elif compare == "custom":
-        if "compare_start" not in msg or "compare_end" not in msg:
-            connection.send_error(msg["id"], "invalid_format", "A custom comparison needs compare_start and compare_end")
-            return
-        base_range = tuple(sorted((min(msg["compare_start"], today), min(msg["compare_end"], today))))
-    else:
-        compare, base_range = "none", None
+    try:
+        compare, base_range = _base_range(msg, start, end, today, _takeover_day(store))
+    except vol.Invalid as err:
+        connection.send_error(msg["id"], "invalid_format", str(err))
+        return
     base = _period(days, *base_range) if base_range else []
     def local(t: float) -> str:
         return dt_util.as_local(dt_util.utc_from_timestamp(t)).date().isoformat()
@@ -287,9 +373,10 @@ async def ws_history(hass, connection, msg) -> None:
         "first_day": min(days) if days else None,
         "kpis": kpis(current), "base_kpis": kpis(base) if base else None,
         "base_approximate": any(d.approximate for d in base),
-        "starts_per_day": [{"date": d.date, "heating": d.starts_heating, "hot_water": d.starts_hot_water,
-                            "unclassified": d.starts_unclassified, "approximate": d.approximate, "source": d.source}
-                           for d in current],
+        # The comparison's day under each of this period's days, for the faint bars and "was".
+        "base_starts_per_day": [None if d is None or d.isoformat() not in days else _starts(days[d.isoformat()])
+                                for d in _aligned_days(start, end, base_range)] if base_range else None,
+        "starts_per_day": [_starts(d) for d in current],
         "burns": burn_histogram(starts),
         "base_burns": burn_histogram(base_starts) if base_starts else None,
         "log": [asdict(e) for e in store.log if start.isoformat() <= dt_util.as_local(dt_util.utc_from_timestamp(e.t)).date().isoformat() <= end.isoformat()],
