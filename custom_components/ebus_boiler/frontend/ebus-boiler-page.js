@@ -860,7 +860,7 @@ class EbusBoilerPage extends HTMLElement {
   constructor() {
     super();
     this._root = this.attachShadow({ mode: "open" });
-    this._s = { tab: tabFromHash() || "Now", openInfo: null, openDd: null, nowRange: "6h", nowCmp: false, nowCmpKind: "previous", nowFrom: null, nowTo: null, ref: "status", period: null, cmp: { preset: "default" }, rp: null, draft: null };
+    this._s = { tab: tabFromHash() || "Now", openInfo: null, openDd: null, nowRange: "6h", nowCmp: false, nowCmpKind: "previous", nowFrom: null, nowTo: null, ref: "status", period: null, cmp: { preset: "none" }, rp: null, draft: null };
     // The Chart kit keeps what each chart shows (zoom, the moment read, hidden series) across redraws.
     this._ck = new ChartKit({ render: () => this._render() });
     this._data = null;
