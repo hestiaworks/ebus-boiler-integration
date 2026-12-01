@@ -60,6 +60,12 @@ from either page and then ask it for heat:
 With nothing linked, the boiler sends the fixed flow from Settings and never
 turns space heating off by itself.
 
+Every one of these services refuses a non-admin user. Other modules and
+automations (which call with no user) and admins may call them, so a script,
+Node-RED flow or AppDaemon app that calls them must run as an admin user or
+from an automation. Settings · Linked modules shows each module, what goes each
+way, the last request and both versions.
+
 ## Switching over from a test integration
 
 If something else already sends the setpoint, turn that off first. Two

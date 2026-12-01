@@ -18,10 +18,11 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect, async_dis
 from homeassistant.loader import async_get_integration
 
 from .const import DOMAIN, FLOW_LIMITS, MIN_VERSIONS, REQUEST_KINDS, REQUEST_TTL, SIGNAL_UPDATE
-from .requests import NotLinked
+from .requests import NotLinked, domain_of
 
 _LOGGER = logging.getLogger(__name__)
 _WARNED = f"{DOMAIN}_warned_unlinked"
+HEARD = f"{DOMAIN}_heard"
 
 def _finite(value) -> float:
     number = float(value)
@@ -86,6 +87,8 @@ async def _request_heat(hass: HomeAssistant, call: ServiceCall) -> None:
         raise ServiceValidationError(str(err)) from err
     except ValueError as err:
         raise ServiceValidationError(str(err)) from err
+    # When each linked module last got a request through: the Linked modules section shows it.
+    hass.data.setdefault(HEARD, {})[domain_of(data["source"])] = now
     _remember(runtime)
     # Never make the caller wait for ebusd: the send happens in its own task.
     hass.async_create_task(runtime.coordinator.async_request_changed(now))
@@ -161,8 +164,9 @@ def async_register_services(hass: HomeAssistant) -> None:
             return await handler(hass, call)
         return run
 
-    hass.services.async_register(DOMAIN, "request_heat", bind(_request_heat), schema=REQUEST_SCHEMA)
-    hass.services.async_register(DOMAIN, "cancel_heat", bind(_cancel_heat), schema=CANCEL_SCHEMA)
+    # Every service refuses a non-admin user; other modules and automations call with no user.
+    hass.services.async_register(DOMAIN, "request_heat", bind(_request_heat, admin=True), schema=REQUEST_SCHEMA)
+    hass.services.async_register(DOMAIN, "cancel_heat", bind(_cancel_heat, admin=True), schema=CANCEL_SCHEMA)
     hass.services.async_register(DOMAIN, "link", bind(_link, admin=True), schema=LINK_SCHEMA,
                                  supports_response=SupportsResponse.ONLY)
     hass.services.async_register(DOMAIN, "unlink", bind(_unlink, admin=True), schema=UNLINK_SCHEMA,

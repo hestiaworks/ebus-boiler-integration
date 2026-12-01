@@ -112,7 +112,40 @@
       starts_per_day: Array.from({ length: n }, (_, k) => day(addD(range[0], k), k)).filter((d) => d.date <= iso(0)),
       base_starts_per_day: none ? null : Array.from({ length: n }, (_, k) => ({ ...day(addD(baseEnd, k - n + 1), k + 3), heating: 30 + (k % 4) * 6, approximate: true })) };
   };
-  window.PREVIEW_ANSWERS = { "ebus_boiler/history": historyAnswer, "ebus_boiler/chart": chartAnswer };
+  // Linked modules: window.PREVIEW_LINKS picks what the section shows — "all" (default), "none" (the
+  // second module not linked), "missing" (the second not installed), "update" (the first too old), "newer" (the first linked, with what updating it adds).
+  // Link and Unlink are recorded in window.PREVIEW_LINK_CALLS and change what the next load shows;
+// window.PREVIEW_UNLINK_FAILS makes Unlink fail as when the other module refuses.
+  const linksPreview = (self, version, others, linkTypes, unlinkType) => {
+    const unlinked = new Set();
+    const linked = new Set();
+    const calls = (window.PREVIEW_LINK_CALLS = []);
+    const out = {
+      [`${self}/links`]: () => {
+        const mode = window.PREVIEW_LINKS || "all";
+        return { self, version, modules: others.map(([domain, ver, needs, facts], i) => {
+          let state = mode === "none" && i === 1 ? "none" : mode === "missing" && i === 1 ? "missing" : mode === "update" && i === 0 ? "update" : "linked";
+          if (unlinked.has(domain)) state = "none";
+          if (linked.has(domain)) state = "linked";
+          return { domain, state, version: state === "missing" ? null : state === "update" ? "0.1.9" : ver,
+            needs: state === "update" ? "0.1.12" : null,
+          newer: mode === "newer" && i === 0 ? { version: "9.9.0", what: "something new" } : null,
+            facts: { ...facts, at: typeof facts.at === "number" ? Date.now() / 1000 - facts.at : null } };
+        }) };
+      },
+      [unlinkType]: (msg) => {
+      calls.push(["unlink", msg.domain]);
+      if (window.PREVIEW_UNLINK_FAILS) throw { code: "refused", message: `${msg.domain} did not unlink: busy` };
+      unlinked.add(msg.domain); linked.delete(msg.domain); return { unlinked: msg.domain }; },
+    };
+    for (const [type, domainOf] of linkTypes) {
+      out[type] = (msg) => { const d = domainOf(msg); calls.push(["link", d]); linked.add(d); unlinked.delete(d); return { linked: d }; };
+    }
+    return out;
+  };
+  window.PREVIEW_ANSWERS = { "ebus_boiler/history": historyAnswer, "ebus_boiler/chart": chartAnswer,
+    ...linksPreview("ebus_boiler", "0.1.22", [["room_thermostat", "0.24.4", "0.17.0", { at: 12, count: 3 }],
+      ["underfloor_heating", "0.5.3", "0.1.0", { at: 20, flow: 42 }]], [["ebus_boiler/link", (m) => m.domain]], "ebus_boiler/unlink") };
   window.PREVIEW_HASS = {
     connection: { subscribeMessage: async (cb) => { window.__push = () => cb({ ...data, now: { ...data.now, flow: data.now.flow + Math.random() } }); setTimeout(() => cb(data), 0); return () => {}; } },
     config: { time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone },

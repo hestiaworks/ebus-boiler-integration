@@ -550,14 +550,46 @@ async def ws_unlink(hass, connection, msg) -> None:
     if hass.services.has_service(domain, "unlink"):
         try:
             await hass.services.async_call(domain, "unlink", {"domain": DOMAIN}, blocking=True, return_response=True)
-        except Exception:  # noqa: BLE001 - unlinking our side matters more
-            pass
+        except Exception as err:  # noqa: BLE001 - its own words, shown in the row
+            # Forgetting the link here while the other module keeps it would leave the two
+            # disagreeing; the link stays until the other module has let go.
+            connection.send_error(msg["id"], "refused", f"{domain} did not unlink: {err}")
+            return
     await unlink(runtime, domain)
     connection.send_result(msg["id"], {"unlinked": domain})
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "ebus_boiler/links"})
+@websocket_api.async_response
+async def ws_links(hass, connection, msg) -> None:
+    """The Linked modules section: each other module's state, versions and what came from it. Never a key."""
+    from .const import MIN_VERSIONS
+    from .linked_modules import peer
+    from .requests import domain_of
+    from .services import HEARD
+
+    runtime = _runtime(hass)
+    heard = hass.data.get(HEARD, {})
+    live = runtime.requests.live(time.time())
+    modules = []
+    for domain in ("room_thermostat", "underfloor_heating"):
+        # Below its minimum the boiler refuses the link, and nothing flows.
+        row = await peer(hass, domain, domain in runtime.store.links, link_min=MIN_VERSIONS[domain],
+                         flow_min=MIN_VERSIONS[domain])
+        mine = [r for r in live if domain_of(r.source) == domain]
+        if domain == "room_thermostat":
+            # Everything Room Thermostat has asked for, its forecast included (its page counts the same).
+            row["facts"] = {"at": heard.get(domain), "count": len(mine)}
+        else:
+            flows = [r.flow for r in mine if r.flow is not None]
+            row["facts"] = {"at": heard.get(domain), "flow": max(flows) if flows else None}
+        modules.append(row)
+    connection.send_result(msg["id"], {"self": DOMAIN, "version": await own_version(hass), "modules": modules})
 
 
 @callback
 def async_register(hass: HomeAssistant) -> None:
     for command in (ws_subscribe, ws_history, ws_chart, ws_settings_get, ws_settings_save, ws_control, ws_codes, ws_link,
-                    ws_unlink):
+                    ws_unlink, ws_links):
         websocket_api.async_register_command(hass, command)
