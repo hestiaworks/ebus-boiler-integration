@@ -84,7 +84,9 @@
     let start, end, cStart = null;
     if (typeof msg.start === "number") {
       start = msg.start; end = Math.min(msg.end, Date.now() / 1000);
-      const shift = { previous: end - start, day: 86400, week: 7 * 86400 }[msg.compare];
+      // custom: the same hours, whole days back, ending on the day picked.
+      const back = msg.compare === "custom" ? Math.round((midnight(new Date((end - 1) * 1000).toISOString().slice(0, 10)) - midnight(msg.compare_end)) / 86400) * 86400 : null;
+      const shift = { previous: end - start, day: 86400, week: 7 * 86400, custom: back }[msg.compare];
       if (shift) cStart = start - shift;
     } else {
       const [a, b] = [msg.start, msg.end].sort();

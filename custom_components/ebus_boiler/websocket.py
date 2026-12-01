@@ -290,10 +290,19 @@ async def ws_chart(hass, connection, msg) -> None:
             connection.send_error(msg["id"], "invalid_format", "The window must end after it starts, and start before now")
             return
         start, end = dt_util.utc_from_timestamp(a), dt_util.utc_from_timestamp(min(b, now))
-        if compare not in ("none", "previous", "day", "week"):
-            connection.send_error(msg["id"], "invalid_format", "A window in seconds compares with previous, day or week")
+        if compare not in ("none", "previous", "day", "week", "custom"):
+            connection.send_error(msg["id"], "invalid_format", "A window in seconds compares with previous, day, week or custom")
             return
-        shift = None if compare == "none" else (end - start) if compare == "previous" else timedelta(seconds=SHIFTS[compare])
+        if compare == "custom":
+            # The same clock hours, moved back whole days so the window ends on the day picked.
+            last_day = dt_util.as_local(end - timedelta(microseconds=1)).date()
+            days = (last_day - msg["compare_end"]).days if "compare_end" in msg else 0
+            if days < 1:
+                connection.send_error(msg["id"], "invalid_format", "A custom comparison needs a compare_end day before this window's")
+                return
+            shift = timedelta(days=days)
+        else:
+            shift = None if compare == "none" else (end - start) if compare == "previous" else timedelta(seconds=SHIFTS[compare])
         c_start = start - shift if shift else None
     else:
         first, last = sorted((min(a, today), min(b, today)))

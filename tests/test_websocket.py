@@ -119,7 +119,7 @@ async def test_link_calls_the_other_module(hass, boiler, hass_ws_client):
     hass.services.async_register("room_thermostat", "link", other_link, supports_response=SupportsResponse.ONLY)
     client = await hass_ws_client(hass)
     await ask(client, 1, "link", domain="room_thermostat")
-    assert calls == [{"domain": "ebus_boiler", "entry_id": boiler.entry_id, "version": "0.1.20"}]
+    assert calls == [{"domain": "ebus_boiler", "entry_id": boiler.entry_id, "version": "0.1.21"}]
     assert rt(hass, boiler).store.links["room_thermostat"] == Link("rt-entry", "0.17.0")
 
 
@@ -388,6 +388,27 @@ async def test_chart_custom_compare_lines_up_with_the_end_of_that_range(hass, bo
     result = await ask(client, 1, "chart", start=day, end=day, compare="custom", compare_start=cs, compare_end=ce)
     assert result["compare"]["start"] == dt_util.start_of_local_day(today - timedelta(days=20)).timestamp()
     assert result["compare"]["end"] - result["compare"]["start"] == result["end"] - result["start"]
+
+
+async def test_chart_window_in_seconds_compares_the_same_hours_on_a_day_picked(hass, boiler, hass_ws_client):
+    """The period picker's Custom range for hours: the same clock hours, ending on the day picked."""
+    from homeassistant.util import dt as dt_util
+
+    now = time.time()
+    end_day = dt_util.as_local(dt_util.utc_from_timestamp(now)).date()
+    picked = (end_day - timedelta(days=5)).isoformat()
+    client = await hass_ws_client(hass)
+    result = await ask(client, 1, "chart", start=now - 6 * 3600, end=now, compare="custom", compare_start=picked, compare_end=picked)
+    cmp = result["compare"]
+    assert cmp["kind"] == "custom"
+    assert abs((result["start"] - cmp["start"]) - 5 * 86400) < 1
+    assert cmp["end"] - cmp["start"] == result["end"] - result["start"]
+    # The day the window ends on, or a later one, is not an earlier window.
+    await client.send_json({"id": 2, "type": "ebus_boiler/chart", "start": now - 3600, "end": now, "compare": "custom",
+                            "compare_start": end_day.isoformat(), "compare_end": end_day.isoformat()})
+    assert not (await client.receive_json())["success"]
+    await client.send_json({"id": 3, "type": "ebus_boiler/chart", "start": now - 3600, "end": now, "compare": "custom"})
+    assert not (await client.receive_json())["success"]
 
 
 async def test_chart_refuses_a_window_that_ends_before_it_starts(hass, boiler, hass_ws_client):
