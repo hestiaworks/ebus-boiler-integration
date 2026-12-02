@@ -52,7 +52,7 @@ from either page and then ask it for heat:
 
 | Service | What it does |
 | --- | --- |
-| `ebus_boiler.request_heat` | `source`, `kind` (`fixed`, `radiator` or `floor`), optional `flow` (20–75 °C; for `fixed` the flow itself, for `radiator` and `floor` "at least this flow") and `rate`, `label`, `reason`, `ttl` (default 600 s). Renew every 60 s while heat is wanted |
+| `ebus_boiler.request_heat` | `source`, `kind` (`fixed`, `radiator` or `floor`), optional `flow` (20–75 °C; for `fixed` the flow itself, for `radiator` and `floor` "at least this flow"), `label`, `reason`, `ttl` (default 600 s); for adaptive flow and the weather curve (0.1.24) optional `rate` (°C/h the room is warming now), `temperature` and `target` (the room's, −30–60 °C) and `outdoor` (the house's outdoor average, −50–50 °C; the newest one heard in the last 10 min is used). Renew every 60 s while heat is wanted |
 | `ebus_boiler.cancel_heat` | `source` |
 | `ebus_boiler.link` / `unlink` | Used by the other modules' Link buttons |
 | `ebus_boiler.import_history` | Fill missing history from a recorder export (`entity_id,state,last_updated_ts`, optionally gzipped). The path must be in `allowlist_external_dirs` |

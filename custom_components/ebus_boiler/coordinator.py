@@ -130,10 +130,7 @@ class BoilerCoordinator:
         self.gap_since: float | None = None
         # The Now chart: one point a minute for the last 24 h.
         self.chart: deque[dict] = deque(maxlen=1440)
-        # Filled in by the integration: room temperatures for adaptive flow,
-        # the outdoor average, and the decision log.
-        self.rooms: Callable[[], dict[str, tuple[float | None, float | None]]] = lambda: {}
-        self.outdoor: Callable[[], float | None] = lambda: None
+        # Filled in by the integration: the decision log.
         self.on_flow_change: Callable[[Command | None, Command, list], None] | None = None
         self.on_note: Callable[[str, str], None] | None = None
 
@@ -250,8 +247,12 @@ class BoilerCoordinator:
             self._note("Control turned off", "The boiler goes back to its own settings; space heating was released at once.")
         async_dispatcher_send(self.hass, SIGNAL_UPDATE)
 
+    def outdoor(self, now: float | None = None) -> float | None:
+        """The outdoor average the requests last brought (None when unknown), as the weather curve uses it."""
+        return self.requests.outdoor(dt_util.utcnow().timestamp() if now is None else now)
+
     def resolved(self, now: float) -> list:
-        resolved = self.requests.resolve(now, self.store.settings.adaptive, self.outdoor(), self.rooms())
+        resolved = self.requests.resolve(now, self.store.settings.adaptive)
         self._keep_requests()
         return resolved
 

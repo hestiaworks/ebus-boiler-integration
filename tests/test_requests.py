@@ -8,8 +8,9 @@ from custom_components.ebus_boiler.requests import NotLinked, Requests
 RT = {"room_thermostat"}
 
 
-def add(requests, source, kind, flow=None, now=0.0, ttl=600, linked=RT, rate=None):
-    requests.upsert(source, kind, flow, rate, "Label", "reason", ttl, now, linked)
+def add(requests, source, kind, flow=None, now=0.0, ttl=600, linked=RT, rate=None, temperature=None, target=None):
+    requests.upsert(source, kind, flow, rate, "Label", "reason", ttl, now, linked,
+                    temperature=temperature, target=target)
 
 
 def test_upsert_and_live():
@@ -61,7 +62,7 @@ def test_resolve_fixed_and_floor():
     r = Requests()
     add(r, "underfloor_heating.floor_minimum", "fixed", 42, linked={"underfloor_heating"})
     add(r, "room_thermostat.bath_floor", "floor")
-    resolved = sorted(r.resolve(0, Adaptive(), None, {}), key=lambda x: x.source)
+    resolved = sorted(r.resolve(0, Adaptive()), key=lambda x: x.source)
     assert resolved == [
         Resolved("room_thermostat.bath_floor", "floor", None),
         Resolved("underfloor_heating.floor_minimum", "fixed", 42),
@@ -71,22 +72,23 @@ def test_resolve_fixed_and_floor():
 def test_resolve_radiator_uses_base_and_step():
     r = Requests()
     add(r, "room_thermostat.bedroom", "radiator", rate=0.1)
-    assert r.resolve(0, Adaptive(), None, {}) == [Resolved("room_thermostat.bedroom", "radiator", 40)]
+    assert r.resolve(0, Adaptive()) == [Resolved("room_thermostat.bedroom", "radiator", 40)]
     r.steps["room_thermostat.bedroom"] = AdaptiveStep(level=2, changed_at=0)
+    add(r, "room_thermostat.bedroom", "radiator", rate=0.1, temperature=19.0, target=21.0)
     on = Adaptive(enabled=True)
     # Room near target is stepped back down only after the wait; at t=0 it holds.
-    [res] = r.resolve(0, on, None, {"room_thermostat.bedroom": (19.0, 21.0)})
+    [res] = r.resolve(0, on)
     assert res.flow == 44
 
 
 def test_resolve_steps_up_a_slow_room():
     r = Requests()
-    add(r, "room_thermostat.bedroom", "radiator", rate=0.1, now=0, ttl=3600)
+    room = {"temperature": 19.5, "target": 21.0}
+    add(r, "room_thermostat.bedroom", "radiator", rate=0.1, now=0, ttl=3600, **room)
     on = Adaptive(enabled=True)
-    rooms = {"room_thermostat.bedroom": (19.5, 21.0)}
-    assert r.resolve(29 * 60, on, None, rooms)[0].flow == 40
-    add(r, "room_thermostat.bedroom", "radiator", rate=0.1, now=29 * 60)
-    assert r.resolve(30 * 60, on, None, rooms)[0].flow == 42
+    assert r.resolve(29 * 60, on)[0].flow == 40
+    add(r, "room_thermostat.bedroom", "radiator", rate=0.1, now=29 * 60, **room)
+    assert r.resolve(30 * 60, on)[0].flow == 42
 
 
 def test_cancel_clears_step_state():
@@ -111,23 +113,23 @@ def test_drop_domain():
 def test_a_radiator_request_with_a_flow_gets_at_least_that_flow():
     r = Requests()
     add(r, "room_thermostat.forecast", "radiator", 44)
-    assert r.resolve(0, Adaptive(), None, {}) == [Resolved("room_thermostat.forecast", "radiator", 44)]
+    assert r.resolve(0, Adaptive()) == [Resolved("room_thermostat.forecast", "radiator", 44)]
 
 
 def test_a_radiator_request_with_a_lower_flow_keeps_the_radiator_flow():
     r = Requests()
     add(r, "room_thermostat.forecast", "radiator", 35)
-    assert r.resolve(0, Adaptive(), None, {})[0].flow == 40
+    assert r.resolve(0, Adaptive())[0].flow == 40
     # Adaptive flow above the minimum still wins.
     r.steps["room_thermostat.forecast"] = AdaptiveStep(level=3, changed_at=0)
-    assert r.resolve(0, Adaptive(enabled=True), None, {})[0].flow == 46
+    assert r.resolve(0, Adaptive(enabled=True))[0].flow == 46
 
 
 def test_a_floor_request_with_a_flow_asks_for_that_flow():
     r = Requests()
     add(r, "room_thermostat.bath_floor", "floor", 33)
     add(r, "room_thermostat.hall_floor", "floor")
-    flows = {x.source: x.flow for x in r.resolve(0, Adaptive(), None, {})}
+    flows = {x.source: x.flow for x in r.resolve(0, Adaptive())}
     assert flows == {"room_thermostat.bath_floor": 33, "room_thermostat.hall_floor": None}
 
 
@@ -138,5 +140,5 @@ def test_the_highest_request_still_wins():
     add(r, "room_thermostat.forecast", "radiator", 44)
     add(r, "underfloor_heating.floor", "fixed", 46, linked={"room_thermostat", "underfloor_heating"})
     add(r, "room_thermostat.bedroom", "radiator")
-    command = choose(r.resolve(0, Adaptive(), None, {}), Settings(), linked=True)
+    command = choose(r.resolve(0, Adaptive()), Settings(), linked=True)
     assert command.flow == 46

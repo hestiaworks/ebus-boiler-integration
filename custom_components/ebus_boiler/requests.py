@@ -2,13 +2,18 @@
 
 A requester renews every 60 s; a request it stops renewing expires after its
 TTL. Pure: the caller passes `now`.
+
+Since 0.1.24 a request can carry what adaptive flow and the weather curve need:
+the room's temperature and the target it is held to, how fast it is warming,
+and the house's outdoor average. Each is optional, and a request without them
+is resolved exactly as before.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .const import REQUEST_KINDS, STARTUP_HOLD
+from .const import OUTDOOR_FRESH_FOR, REQUEST_KINDS, STARTUP_HOLD
 from .control import Adaptive, AdaptiveStep, Resolved, base_flow, next_step
 
 
@@ -27,6 +32,11 @@ class Request:
     label: str
     reason: str
     expires_at: float
+    # Defaults, so requests saved by a boiler before 0.1.24 are still restored.
+    temperature: float | None = None
+    target: float | None = None
+    outdoor: float | None = None
+    heard_at: float | None = None
 
 
 def domain_of(source: str) -> str:
@@ -49,6 +59,10 @@ class Requests:
         ttl: float,
         now: float,
         linked_domains: set[str],
+        *,
+        temperature: float | None = None,
+        target: float | None = None,
+        outdoor: float | None = None,
     ) -> None:
         if kind not in REQUEST_KINDS:
             raise ValueError(f"unknown request kind {kind!r}")
@@ -59,7 +73,8 @@ class Requests:
             raise NotLinked(domain)
         if kind == "radiator" and source not in self.steps:
             self.steps[source] = AdaptiveStep(level=0, changed_at=now)
-        self._requests[source] = Request(source, kind, flow, rate, label, reason, now + ttl)
+        self._requests[source] = Request(source, kind, flow, rate, label, reason, now + ttl,
+                                         temperature, target, outdoor, heard_at=now)
 
     def dump(self) -> list[dict]:
         return [vars(r).copy() for r in self._requests.values()]
@@ -92,26 +107,37 @@ class Requests:
             self.cancel(source)
         return list(self._requests.values())
 
-    def resolve(
-        self,
-        now: float,
-        adaptive: Adaptive,
-        outdoor: float | None,
-        rooms: dict[str, tuple[float | None, float | None]],
-    ) -> list[Resolved]:
+    def outdoor(self, now: float) -> float | None:
+        """The outdoor average the weather curve starts from: the newest any live request brought.
+
+        Every requester renews each minute, so a value not heard again for
+        OUTDOOR_FRESH_FOR is one nobody is keeping up to date any more, and a
+        weather curve fed a stale winter night would overheat a mild morning.
+        It is then unknown, and the radiator flow falls back to the fixed one.
+        """
+        heard = [r for r in self.live(now) if r.outdoor is not None and r.heard_at is not None]
+        if not heard:
+            return None
+        newest = max(heard, key=lambda r: r.heard_at)
+        if now - newest.heard_at > OUTDOOR_FRESH_FOR:
+            return None
+        return newest.outdoor
+
+    def resolve(self, now: float, adaptive: Adaptive) -> list[Resolved]:
         """Each live request with its flow: fixed as asked, radiator from base + step, floor none.
 
         A radiator or floor request that names a flow asks for at least that flow:
-        its flow is the higher of its kind's and the one it names.
+        its flow is the higher of its kind's and the one it names. A radiator
+        request's adaptive step is worked out from the room it describes itself.
         """
+        outdoor = self.outdoor(now)
         resolved = []
         for request in self.live(now):
             if request.kind == "fixed":
                 flow = request.flow
             elif request.kind == "radiator":
                 step = self.steps.get(request.source, AdaptiveStep(0, now))
-                temperature, target = rooms.get(request.source, (None, None))
-                step = next_step(step, request.rate, temperature, target, adaptive, now)
+                step = next_step(step, request.rate, request.temperature, request.target, adaptive, now)
                 self.steps[request.source] = step
                 flow = base_flow(adaptive, outdoor)
                 if adaptive.enabled:

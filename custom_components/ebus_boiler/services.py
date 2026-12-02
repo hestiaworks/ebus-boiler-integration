@@ -17,7 +17,16 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.dispatcher import async_dispatcher_connect, async_dispatcher_send
 from homeassistant.loader import async_get_integration
 
-from .const import DOMAIN, FLOW_LIMITS, MIN_VERSIONS, REQUEST_KINDS, REQUEST_TTL, SIGNAL_UPDATE
+from .const import (
+    DOMAIN,
+    FLOW_LIMITS,
+    MIN_VERSIONS,
+    OUTDOOR_LIMITS,
+    REQUEST_KINDS,
+    REQUEST_TTL,
+    ROOM_TEMPERATURE_LIMITS,
+    SIGNAL_UPDATE,
+)
 from .requests import NotLinked, domain_of
 
 _LOGGER = logging.getLogger(__name__)
@@ -35,7 +44,13 @@ REQUEST_SCHEMA = vol.Schema({
     vol.Required("source"): cv.string,
     vol.Required("kind"): vol.In(REQUEST_KINDS),
     vol.Optional("flow"): vol.All(_finite, vol.Range(min=FLOW_LIMITS[0] - 10, max=FLOW_LIMITS[1])),
+    # How fast the room is warming now, °C/h; adaptive flow steps up a room that is too slow.
     vol.Optional("rate"): vol.All(_finite, vol.Range(min=-10, max=10)),
+    # The room's temperature and the target it is held to: adaptive flow steps back down near it.
+    vol.Optional("temperature"): vol.All(_finite, vol.Range(min=ROOM_TEMPERATURE_LIMITS[0], max=ROOM_TEMPERATURE_LIMITS[1])),
+    vol.Optional("target"): vol.All(_finite, vol.Range(min=ROOM_TEMPERATURE_LIMITS[0], max=ROOM_TEMPERATURE_LIMITS[1])),
+    # The house's outdoor average: the weather curve starts from it.
+    vol.Optional("outdoor"): vol.All(_finite, vol.Range(min=OUTDOOR_LIMITS[0], max=OUTDOOR_LIMITS[1])),
     vol.Optional("label", default=""): cv.string,
     vol.Optional("reason", default=""): cv.string,
     vol.Optional("ttl", default=REQUEST_TTL): vol.All(_finite, vol.Range(min=60, max=3600)),
@@ -74,6 +89,7 @@ async def _request_heat(hass: HomeAssistant, call: ServiceCall) -> None:
         runtime.requests.upsert(
             data["source"], data["kind"], data.get("flow"), data.get("rate"), data["label"] or data["source"],
             data["reason"], data["ttl"], now, set(runtime.store.links),
+            temperature=data.get("temperature"), target=data.get("target"), outdoor=data.get("outdoor"),
         )
     except NotLinked as err:
         warned = hass.data.setdefault(_WARNED, set())

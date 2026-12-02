@@ -39,6 +39,14 @@ REQUEST_TTL = 600
 # (renewing every 60 s) can renew it before the boiler hears 'nobody wants heat'.
 STARTUP_HOLD = 2 * SEND_INTERVAL
 REQUEST_KINDS = ("fixed", "radiator", "floor")
+# How long the outdoor average a request brought is believed. Requesters renew
+# every 60 s, so ten minutes (one request TTL) without a newer value means ten
+# missed renewals: whoever sent it has stopped, and the weather curve goes
+# back to the fixed radiator flow rather than heat for a night that has ended.
+OUTDOOR_FRESH_FOR = REQUEST_TTL
+# What a request may say about its room and the house, °C.
+ROOM_TEMPERATURE_LIMITS = (-30, 60)
+OUTDOOR_LIMITS = (-50, 50)
 
 # After a power cut or restart.
 RESTART_RESUME = "resume"

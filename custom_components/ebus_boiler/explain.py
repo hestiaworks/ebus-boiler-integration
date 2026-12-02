@@ -96,6 +96,9 @@ def who_wants_heat(
             why = f"{top.label} asks for at least {_c(winner)}, the most of any request."
         elif round(winner) > round(base):
             why = f"{top.label} is warming slowly, so adaptive flow raised it to {_c(winner)}."
+        elif settings.adaptive.weather_curve and outdoor is not None:
+            # The curve chose it, not the fixed value in Settings: say so, with the outdoor it read.
+            why = f"Radiator rooms get the radiator flow from the weather curve, {_c(base)} at {_c(outdoor)} outside."
         else:
             why = f"Radiator rooms get the radiator flow, {_c(base)} (set in Settings)."
         if round(command.flow) != round(winner):

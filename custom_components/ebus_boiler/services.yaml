@@ -3,7 +3,10 @@ request_heat:
     source: {required: true, example: room_thermostat.bedroom, selector: {text: {}}}
     kind: {required: true, example: radiator, selector: {select: {options: [fixed, radiator, floor]}}}
     flow: {example: 42, selector: {number: {min: 20, max: 75, unit_of_measurement: "°C"}}}
-    rate: {example: 0.15, selector: {number: {min: -5, max: 5, step: 0.01}}}
+    rate: {example: 0.15, selector: {number: {min: -10, max: 10, step: 0.01, unit_of_measurement: "°C/h"}}}
+    temperature: {example: 19.4, selector: {number: {min: -30, max: 60, step: 0.1, unit_of_measurement: "°C"}}}
+    target: {example: 21, selector: {number: {min: -30, max: 60, step: 0.1, unit_of_measurement: "°C"}}}
+    outdoor: {example: -4.5, selector: {number: {min: -50, max: 50, step: 0.1, unit_of_measurement: "°C"}}}
     label: {example: Bedroom, selector: {text: {}}}
     reason: {example: 0.6 °C below target, selector: {text: {}}}
     ttl: {example: 600, selector: {number: {min: 60, max: 3600, unit_of_measurement: s}}}
