@@ -2556,7 +2556,7 @@ class EbusBoilerPage extends HTMLElement {
         <div class="row tall"><div class="grow"><div>Raise a radiator request when a room heats too slowly</div><div class="sub">Each radiator room starts at the radiator flow and adds a step while it warms slower than the threshold. The boiler still takes the highest request. Steps come back down once the room is close to target.</div></div>${check("adaptive.enabled", adaptive.enabled, "Adaptive flow")}</div>
         <div class="form${adaptive.enabled ? "" : " dim"}">
           ${field("adaptive.step", "Step", "°C", "Added each time the room is too slow.")}
-          ${field("adaptive.too_slow", "Too slow below", "°C/h over 45 min", "Heating rate measured by Room Thermostat.")}
+          ${field("adaptive.too_slow", "Too slow below", "°C/h over 30 min", "How fast the room warmed over the last 30 min, as Room Thermostat measures it.")}
           ${field("adaptive.wait_min", "Wait between steps", "min", "Gives the radiators time to respond.")}
           ${field("adaptive.ceiling", "Ceiling", "°C", "Never raised above this.")}
           ${field("adaptive.back_within", "Step back down within", "°C of target", "One step down per wait period.")}
