@@ -80,7 +80,7 @@ class Requests:
         outdoor_at = now if outdoor is not None else None
         before = self._requests.get(source)
         if outdoor is None and before is not None and before.outdoor is not None:
-            outdoor, outdoor_at = before.outdoor, before.outdoor_at or before.heard_at
+            outdoor, outdoor_at = before.outdoor, before.outdoor_at if before.outdoor_at is not None else before.heard_at
         self._requests[source] = Request(source, kind, flow, rate, label, reason, now + ttl,
                                          temperature, target, outdoor, heard_at=now, outdoor_at=outdoor_at)
 
