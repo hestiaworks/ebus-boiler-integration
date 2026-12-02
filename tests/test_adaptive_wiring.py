@@ -132,6 +132,28 @@ def test_an_outdoor_not_heard_for_ten_minutes_is_unknown():
     assert r.outdoor(REQUEST_TTL + 1) is None
 
 
+def test_a_renewal_without_the_outdoor_keeps_the_last_one_for_ten_minutes():
+    # A blip in the outdoor average must not drop the radiator flow to the fixed one at once.
+    r = Requests()
+    add(r, "room_thermostat.a", 0, outdoor=-9.0)
+    add(r, "room_thermostat.a", 60)  # renewed, the outdoor briefly unknown
+    assert r.outdoor(120) == -9.0
+    assert r.outdoor(REQUEST_TTL) == -9.0
+    add(r, "room_thermostat.a", REQUEST_TTL)  # still renewed, still without it
+    assert r.outdoor(REQUEST_TTL + 1) is None
+
+
+def test_steps_taken_on_a_mild_evening_do_not_pass_the_ceiling_on_a_cold_night():
+    # Level 4 at a 40 °C start is 48; the night brings the curve to 50, and
+    # 50 + 4·2 = 58 would pass the 55 ceiling.
+    r = Requests()
+    r.upsert("room_thermostat.a", "radiator", None, 0.0, "A", "", 3600, 0, {"room_thermostat"},
+             temperature=18.0, target=21.0, outdoor=-10.0)
+    r.steps["room_thermostat.a"] = replace(r.steps["room_thermostat.a"], level=4, changed_at=0)
+    on = Adaptive(enabled=True, weather_curve=True, step=2, ceiling=55)
+    assert r.resolve(60, on)[0].flow == 55
+
+
 def test_an_outdoor_goes_with_its_request():
     r = Requests()
     add(r, "room_thermostat.a", 0, outdoor=-5.0)

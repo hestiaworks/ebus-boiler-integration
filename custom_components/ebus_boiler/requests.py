@@ -37,6 +37,10 @@ class Request:
     target: float | None = None
     outdoor: float | None = None
     heard_at: float | None = None
+    # When `outdoor` was last given. A renewal without one keeps the last value
+    # with its own time, so a blip in the outdoor average does not drop the
+    # radiator flow to the fixed one at once; it lapses after OUTDOOR_FRESH_FOR.
+    outdoor_at: float | None = None
 
 
 def domain_of(source: str) -> str:
@@ -73,8 +77,12 @@ class Requests:
             raise NotLinked(domain)
         if kind == "radiator" and source not in self.steps:
             self.steps[source] = AdaptiveStep(level=0, changed_at=now)
+        outdoor_at = now if outdoor is not None else None
+        before = self._requests.get(source)
+        if outdoor is None and before is not None and before.outdoor is not None:
+            outdoor, outdoor_at = before.outdoor, before.outdoor_at or before.heard_at
         self._requests[source] = Request(source, kind, flow, rate, label, reason, now + ttl,
-                                         temperature, target, outdoor, heard_at=now)
+                                         temperature, target, outdoor, heard_at=now, outdoor_at=outdoor_at)
 
     def dump(self) -> list[dict]:
         return [vars(r).copy() for r in self._requests.values()]
@@ -115,11 +123,14 @@ class Requests:
         weather curve fed a stale winter night would overheat a mild morning.
         It is then unknown, and the radiator flow falls back to the fixed one.
         """
-        heard = [r for r in self.live(now) if r.outdoor is not None and r.heard_at is not None]
+        def at(r: Request) -> float | None:
+            return r.outdoor_at if r.outdoor_at is not None else r.heard_at
+
+        heard = [r for r in self.live(now) if r.outdoor is not None and at(r) is not None]
         if not heard:
             return None
-        newest = max(heard, key=lambda r: r.heard_at)
-        if now - newest.heard_at > OUTDOOR_FRESH_FOR:
+        newest = max(heard, key=at)
+        if now - at(newest) > OUTDOOR_FRESH_FOR:
             return None
         return newest.outdoor
 
@@ -142,7 +153,9 @@ class Requests:
                 self.steps[request.source] = step
                 flow = base
                 if adaptive.enabled:
-                    flow += step.level * adaptive.step
+                    # Steps taken on a mild evening are not undone when the curve rises
+                    # overnight, so the ceiling is held here too, not only when stepping.
+                    flow = min(flow + step.level * adaptive.step, max(base, adaptive.ceiling))
             else:
                 flow = None
             if request.kind != "fixed" and request.flow is not None:
