@@ -154,8 +154,14 @@ def next_step(
     target: float | None,
     adaptive: Adaptive,
     now: float,
+    base: float | None = None,
 ) -> AdaptiveStep:
-    """One radiator room's adaptive level: up while too slow, down near target."""
+    """One radiator room's adaptive level: up while too slow, down near target.
+
+    `base` is the flow the steps are added to — the weather curve's when it is
+    on. The ceiling is counted from it, not from the fixed radiator flow, or a
+    cold night's curve would let the steps run past the ceiling.
+    """
     if not adaptive.enabled or temperature is None or target is None:
         return step
     if now - step.changed_at < adaptive.wait_min * 60:
@@ -166,6 +172,7 @@ def next_step(
         return step
     if rate is None or rate >= adaptive.too_slow:
         return step
-    if adaptive.base + (step.level + 1) * adaptive.step > adaptive.ceiling:
+    start = adaptive.base if base is None else base
+    if start + (step.level + 1) * adaptive.step > adaptive.ceiling:
         return step
     return replace(step, level=step.level + 1, changed_at=now)

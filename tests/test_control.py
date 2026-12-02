@@ -129,6 +129,17 @@ def test_adaptive_never_passes_the_ceiling():
     assert next_step(top, 0.0, 18.0, 21.0, on, now=3600).level == 7
 
 
+def test_the_ceiling_counts_from_the_weather_curve_base():
+    # At -10 °C the curve starts radiators at 50 °C: two steps reach 54, a third
+    # would be 56, past the 55 ceiling. Counting from the fixed 40 let it climb
+    # to level 7, and only Highest flow stopped what was sent.
+    on = Adaptive(enabled=True, weather_curve=True)
+    two = AdaptiveStep(level=2, changed_at=0)
+    assert next_step(two, 0.0, 18.0, 21.0, on, now=3600, base=50.0).level == 2
+    one = AdaptiveStep(level=1, changed_at=0)
+    assert next_step(one, 0.0, 18.0, 21.0, on, now=3600, base=50.0).level == 2
+
+
 def test_adaptive_steps_back_down_near_target():
     on = Adaptive(enabled=True)
     step = AdaptiveStep(level=2, changed_at=0)

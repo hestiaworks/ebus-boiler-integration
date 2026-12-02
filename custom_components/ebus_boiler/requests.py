@@ -136,10 +136,11 @@ class Requests:
             if request.kind == "fixed":
                 flow = request.flow
             elif request.kind == "radiator":
+                base = base_flow(adaptive, outdoor)
                 step = self.steps.get(request.source, AdaptiveStep(0, now))
-                step = next_step(step, request.rate, request.temperature, request.target, adaptive, now)
+                step = next_step(step, request.rate, request.temperature, request.target, adaptive, now, base=base)
                 self.steps[request.source] = step
-                flow = base_flow(adaptive, outdoor)
+                flow = base
                 if adaptive.enabled:
                     flow += step.level * adaptive.step
             else:
