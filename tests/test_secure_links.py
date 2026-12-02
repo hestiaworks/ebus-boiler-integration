@@ -76,7 +76,7 @@ async def test_link_and_unlink_refuse_a_non_admin_user(hass, boiler, hass_read_o
 
 
 async def test_link_answers_without_a_key(hass, boiler):
-    assert await link(hass) == {"entry_id": boiler.entry_id, "version": "0.1.23"}
+    assert await link(hass) == {"entry_id": boiler.entry_id, "version": "0.1.24"}
     assert not hass.services.has_service(DOMAIN, "rekey")
 
 
@@ -121,7 +121,7 @@ async def test_links_section_counts_every_room_thermostat_request(hass, boiler, 
     await request(hass)
     await request(hass, source="room_thermostat.forecast")
     result = await links_section(hass, hass_ws_client)
-    assert result["self"] == DOMAIN and result["version"] == "0.1.23"
+    assert result["self"] == DOMAIN and result["version"] == "0.1.24"
     rt, ufh = result["modules"]
     assert (rt["domain"], rt["state"], rt["version"], rt["needs"], rt["newer"]) == (
         "room_thermostat", "linked", "0.24.5", None, None)
