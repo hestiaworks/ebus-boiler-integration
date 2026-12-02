@@ -288,6 +288,38 @@ section{min-width:0}
 .bp{min-height:100%;overflow-x:clip}
 .appbar{min-height:calc(56px + env(safe-area-inset-top, 0px));padding-top:env(safe-area-inset-top, 0px)}
 main{padding-bottom:calc(40px + env(safe-area-inset-bottom, 0px))}
+/* ===== phone header ("Module header" design, as on NSPanel Companion) =====
+   On a desk nothing here shows: ☰ is hidden and the save bar sits in the header as it always has. */
+.save-bar{display:flex;align-items:center;gap:12px}
+.bar-icon{display:none}
+@container page (max-width:760px){
+ /* One line: ☰ (or ‹ on a sub-page), the name, its status and at most one icon. The actions used
+    to share it, and the name was cut down to its first three letters to make room for them. The
+    notch's inset goes on top of the 52px, not instead of any of it. */
+ .appbar{min-height:calc(52px + env(safe-area-inset-top, 0px));padding:env(safe-area-inset-top, 0px) 8px 0;gap:4px;flex-wrap:nowrap}
+ .bar-icon{display:flex;align-items:center;justify-content:center;flex:none;width:44px;height:44px;padding:0;border:0;border-radius:2px;background:transparent;color:var(--ink);cursor:pointer}
+ .bar-icon:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+ .appbar .mark{margin-right:6px}
+ .appname{font:700 18px/1.2 Barlow;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+ .appbar .status{padding:4px 8px;margin-left:4px}
+ /* The header and the tabs stay at the top together: a bar with nothing under it reads as
+    detached. 96px plus the notch, always. */
+ .chrome{position:sticky;top:0;z-index:10;background:var(--canvas)}
+ /* Save and Revert leave the header for the bottom of the screen, and only while there is
+    something to save, something just saved or a problem to show. The page keeps room under its
+    last row for the bar while it is there. */
+ .save-bar{position:fixed;left:0;right:0;bottom:0;z-index:10;gap:8px;padding:10px 16px calc(10px + env(safe-area-inset-bottom, 0px));background:var(--surface);border-top:1px solid var(--line)}
+ .save-bar.idle{display:none}
+ .save-bar .save-state,.save-bar .save-state.ok,.save-bar button.save-state.bad{display:block;flex:1;min-width:0;max-width:none;font-size:14px;text-align:left;white-space:normal}
+ .save-bar .btn{flex:none;height:44px}
+ /* A class, not :has(): WebKit left the padding as it was when the bar came and went. */
+ .bp.save-room main{padding-bottom:calc(88px + env(safe-area-inset-bottom, 0px))}
+ /* The (i) is the bar's one icon, at its right end. The eBUS address goes the way the boiler's
+    model already went at this width: it is for a desk, and it pushed the name out. */
+ .appbar > .spacer{order:1}
+ .appbar > .info-wrap{order:2;width:44px;height:44px;justify-content:center;margin-left:0}
+ .appbar .id{display:none}
+}
 .info-pop.r{left:auto;right:-8px}
 .tog{flex:none;display:inline-flex;align-items:center;gap:10px;background:none;border:0;padding:0;cursor:pointer;color:var(--ink);font:600 13px/1 Barlow}
 .tog .track{position:relative;width:44px;height:26px;border-radius:13px;background:var(--raised);border:1px solid var(--line);transition:background .15s}
@@ -308,6 +340,12 @@ main{padding-bottom:calc(40px + env(safe-area-inset-bottom, 0px))}
 .loops .info-wrap{margin-left:0}
 .hatched{background-image:repeating-linear-gradient(45deg,transparent 0 3px,rgba(255,255,255,.18) 3px 5px)}
 `;
+
+/** The phone header's icons: stroke glyphs that take the text colour (the same as NSPanel Companion's). */
+const BAR_ICONS = {
+  menu: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>',
+  back: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>',
+};
 
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
@@ -1706,6 +1744,7 @@ class EbusBoilerPage extends HTMLElement {
     if (act.startsWith("ck-")) { this._ck.click(act, v); return; }
     if (act.startsWith("pp-")) { this._pk.click(act, v); return; }
     if (act.startsWith("lk-")) { this._lk.click(act, v); return; }
+    if (act === "ha-menu") { this.dispatchEvent(new Event("hass-toggle-menu", { bubbles: true, composed: true })); return; }
     if (act === "tab") this._set({ tab: v, openInfo: null });
     else if (act === "info") {
       // A tap on an (i) the mouse already opened keeps it open.
@@ -1773,7 +1812,12 @@ class EbusBoilerPage extends HTMLElement {
     const state = fe ? `<button type="button" class="save-state bad" id="save-state" data-act="goto-err">1 problem — ${esc(fe.msg)}</button>`
       : `<span class="save-state${n ? " dirty" : saved ? " ok" : ""}" id="save-state">${n ? `${n} unsaved change${n === 1 ? "" : "s"}` : saved ? "✓ Saved" : "No unsaved changes"}</span>`;
     const off = n ? "" : " disabled";
-    return `${state}<button class="btn quiet" id="revert-btn" data-act="revert"${off}>Revert</button><button class="btn primary" id="save-btn" data-act="save"${off}>Save</button>`;
+    // On a phone the bar sits at the bottom of the screen and is there only when it has something
+    // to say: a change, a fresh ✓ or a problem. On a desk it stays in the header as it always was.
+    const idle = !n && !saved && !fe;
+    // The page keeps room under its last row while the bar is up; _render reads this for .bp.
+    this._saveRoom = !idle;
+    return `<div class="save-bar${idle ? " idle" : ""}">${state}<button class="btn quiet" id="revert-btn" data-act="revert"${off}>Revert</button><button class="btn primary" id="save-btn" data-act="save"${off}>Save</button></div>`;
   }
 
   _refreshSaveBar() {
@@ -1784,6 +1828,10 @@ class EbusBoilerPage extends HTMLElement {
     st.textContent = n ? `${n} unsaved change${n === 1 ? "" : "s"}` : "No unsaved changes";
     st.className = "save-state" + (n ? " dirty" : "");
     for (const id of ["revert-btn", "save-btn"]) { const b = this._root.getElementById(id); if (b) b.disabled = !n; }
+    // Typing a change brings the phone's bottom bar up, and typing it back out puts the bar away:
+    // this path never re-renders, so the bar would otherwise stay as the last render left it.
+    st.closest(".save-bar")?.classList.toggle("idle", !n);
+    st.closest(".bp")?.classList.toggle("save-room", !!n);
   }
 
   _fieldErrFor(field) {
@@ -1886,7 +1934,11 @@ class EbusBoilerPage extends HTMLElement {
     const body = !this._data && !this._error
       ? `<main><div class="empty">Connecting to the boiler…</div></main>`
       : tab === "Now" ? this._now() : tab === "History" ? this._historyTab() : this._settingsTab();
-    const html = `<style>${STYLES}${CK_STYLES}${PK_STYLES}${LK_STYLES}</style><div class="bp">${this._appbar()}${this._tabs()}${
+    // The header and the tabs travel together, so on a phone they can stay at the top as one. The
+    // header is drawn first: its save bar says whether the page needs room for it at the bottom.
+    this._saveRoom = false;
+    const chrome = `<div class="chrome">${this._appbar()}${this._tabs()}</div>`;
+    const html = `<style>${STYLES}${CK_STYLES}${PK_STYLES}${LK_STYLES}</style><div class="bp${this._saveRoom ? " save-room" : ""}">${chrome}${
       this._error ? `<div class="notice error" role="alert">${esc(this._error)}</div>` : ""}${body}</div>`;
     if (html === this._html) return;
     this._html = html;
@@ -1924,7 +1976,8 @@ class EbusBoilerPage extends HTMLElement {
       ? this._saveBar()
       : `<span class="small hide-sm">Protherm Jaguar Condens 18/24</span><span class="id" title="ebusd · bai">bai · 08</span>`;
     const explain = [state, ...Object.keys(CONTROL_EXPLAIN).filter((k) => k !== state)].map((k) => CONTROL_EXPLAIN[k]).join("\n\n");
-    return `<div class="appbar"><span class="mark"></span><div class="appname">Boiler</div><span class="${cls}">${pill}</span>${this._info("control", "Control", explain)}<span class="spacer"></span>${right}</div>`;
+    // ☰ shows only on a phone, where Home Assistant hides its own header and this is the way to its menu.
+    return `<div class="appbar"><button type="button" class="bar-icon" data-act="ha-menu" aria-label="Open Home Assistant menu">${BAR_ICONS.menu}</button><span class="mark"></span><div class="appname">Boiler</div><span class="${cls}">${pill}</span>${this._info("control", "Control", explain)}<span class="spacer"></span>${right}</div>`;
   }
 
   _tabs() {
